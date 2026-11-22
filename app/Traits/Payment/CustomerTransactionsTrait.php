@@ -5,12 +5,12 @@ namespace App\Traits\Payment;
 use App\Models\LoyaltyPointTransaction;
 use App\Models\WalletBonus;
 use App\Models\WalletTransaction;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use App\Services\Customer\UserService;
+use App\Services\Order\ExpenseService;
 use App\Services\Payment\WalletBonusService;
 use App\Services\System\BusinessSettingService;
-use App\Services\Order\ExpenseService;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 trait CustomerTransactionsTrait
 {
@@ -18,12 +18,16 @@ trait CustomerTransactionsTrait
         'add_fund_by_admin', 'add_fund', 'order_refund', 'loyalty_point',
         'referrer', 'CashBack', 'subscription_refund',
     ];
+
     private const DEBIT_TYPES = ['order_place', 'trip_booking', 'ride_booking', 'service_booking', 'partial_payment'];
+
     private const MODEL_RETURNING_TYPES = [
         'loyalty_point', 'trip_booking', 'order_place', 'add_fund_by_admin',
         'referrer', 'partial_payment', 'service_booking',
     ];
+
     private const POINT_EARNING_TYPES = ['order_place', 'trip_booking', 'service_booking'];
+
     public function recordWalletTransaction(mixed $userId, float $amount, mixed $transactionType, mixed $reference): mixed
     {
         if (storefront_wallet_disabled_for_user($userId)) {
@@ -34,67 +38,84 @@ trait CustomerTransactionsTrait
             return false;
         }
 
-        $user = app(UserService::class)->find($userId);
-        if (! $user) {
-            return false;
-        }
-        $currentBalance = $user->wallet_balance;
-
-        [$credit, $debit, $adminBonus] = match (true) {
-            $transactionType == 'add_fund' => [$amount, 0.0, (float) $this->findWalletBonus($amount)],
-            $transactionType == 'loyalty_point' => [(float) $this->loyaltyPointCredit($amount), 0.0, 0.0],
-            in_array($transactionType, self::CREDIT_TYPES) => [$amount, 0.0, 0.0],
-            in_array($transactionType, self::DEBIT_TYPES) => [0.0, $amount, 0.0],
-            default => [0.0, 0.0, 0.0],
-        };
-
-        $transaction = new WalletTransaction();
-        $transaction->user_id = $user->id;
-        $transaction->transaction_id = Str::uuid();
-        $transaction->reference = $reference;
-        $transaction->transaction_type = $transactionType;
-
-        if ($transactionType == 'add_fund') {
-            $transaction->admin_bonus = $adminBonus;
-        }
-
-        $transaction->credit = $credit;
-        $transaction->debit = $debit;
-        $transaction->balance = $currentBalance + $credit + $adminBonus - $debit;
-        $transaction->created_at = now();
-        $transaction->updated_at = now();
-        $user->wallet_balance = $currentBalance + $credit + $adminBonus - $debit;
-
         try {
-            DB::beginTransaction();
-            $user->save();
-            $transaction->save();
+            return DB::transaction(function () use ($userId, $amount, $transactionType, $reference): mixed {
+                // Every credit AND debit must acquire the same customer row lock before
+                // hydrating/reading the balance. Otherwise a waiting spender can later
+                // overwrite a top-up using the balance it read before that top-up.
+                $lockedBalance = DB::table('users')->where('id', $userId)->lockForUpdate()->first(['id', 'wallet_balance']);
+                if (! $lockedBalance) {
+                    return false;
+                }
+                $user = app(UserService::class)->find($userId);
+                if (! $user) {
+                    return false;
+                }
+                // An enclosing REPEATABLE READ transaction may have an older
+                // snapshot. Use the current locking read, not a stale model,
+                // and reset its original value so an equal-to-old-snapshot
+                // final balance is still correctly written to the database.
+                $currentBalance = (float) $lockedBalance->wallet_balance;
+                $user->wallet_balance = $currentBalance;
+                $user->syncOriginalAttribute('wallet_balance');
 
-            match (true) {
-                $adminBonus > 0 => app(ExpenseService::class)->create([
-                    'amount' => $adminBonus,
-                    'type' => 'add_fund_bonus',
-                    'created_by' => 'admin',
-                    'user_id' => $user->id,
-                ]),
-                $transactionType == 'referrer' => app(ExpenseService::class)->create([
-                    'amount' => $amount,
-                    'type' => 'referrer',
-                    'created_by' => 'admin',
-                    'user_id' => $user->id,
-                ]),
-                default => null,
-            };
+                [$credit, $debit, $adminBonus] = match (true) {
+                    $transactionType == 'add_fund' => [$amount, 0.0, (float) $this->findWalletBonus($amount)],
+                    $transactionType == 'loyalty_point' => [(float) $this->loyaltyPointCredit($amount), 0.0, 0.0],
+                    in_array($transactionType, self::CREDIT_TYPES) => [$amount, 0.0, 0.0],
+                    in_array($transactionType, self::DEBIT_TYPES) => [0.0, $amount, 0.0],
+                    default => [0.0, 0.0, 0.0],
+                };
 
-            DB::commit();
+                // Recheck spendability while holding the same row lock as top-ups.
+                // Two checkouts may both have passed an earlier UI/balance check.
+                if ($debit > 0 && $debit - (float) $currentBalance > 0.00000001) {
+                    return false;
+                }
 
-            return in_array($transactionType, self::MODEL_RETURNING_TYPES) ? $transaction : true;
+                $transaction = new WalletTransaction;
+                $transaction->user_id = $user->id;
+                $transaction->transaction_id = Str::uuid();
+                $transaction->reference = $reference;
+                $transaction->transaction_type = $transactionType;
+
+                if ($transactionType == 'add_fund') {
+                    $transaction->admin_bonus = $adminBonus;
+                }
+
+                $transaction->credit = $credit;
+                $transaction->debit = $debit;
+                $transaction->balance = $currentBalance + $credit + $adminBonus - $debit;
+                $transaction->created_at = now();
+                $transaction->updated_at = now();
+                $user->wallet_balance = $currentBalance + $credit + $adminBonus - $debit;
+
+                $user->save();
+                $transaction->save();
+
+                match (true) {
+                    $adminBonus > 0 => app(ExpenseService::class)->create([
+                        'amount' => $adminBonus,
+                        'type' => 'add_fund_bonus',
+                        'created_by' => 'admin',
+                        'user_id' => $user->id,
+                    ]),
+                    $transactionType == 'referrer' => app(ExpenseService::class)->create([
+                        'amount' => $amount,
+                        'type' => 'referrer',
+                        'created_by' => 'admin',
+                        'user_id' => $user->id,
+                    ]),
+                    default => null,
+                };
+
+                return in_array($transactionType, self::MODEL_RETURNING_TYPES) ? $transaction : true;
+            }, 3);
         } catch (\Exception $exception) {
-            DB::rollback();
-
             return false;
         }
     }
+
     public function recordLoyaltyPointTransaction(mixed $userId, mixed $reference, mixed $amount, mixed $transactionType): mixed
     {
         if (storefront_wallet_disabled_for_user($userId)) {
@@ -125,7 +146,7 @@ trait CustomerTransactionsTrait
         }
         $currentBalance = $user->loyalty_point + $credit - $debit;
 
-        $transaction = new LoyaltyPointTransaction();
+        $transaction = new LoyaltyPointTransaction;
         $transaction->user_id = $user->id;
         $transaction->transaction_id = Str::uuid();
         $transaction->reference = $reference;
@@ -150,6 +171,7 @@ trait CustomerTransactionsTrait
             return false;
         }
     }
+
     public function findWalletBonus(mixed $addAmount): mixed
     {
         $percentBonus = $this->bestBonusOfType('percentage', $addAmount);
@@ -165,12 +187,14 @@ trait CustomerTransactionsTrait
 
         return max([$percentAmount, $flatAmount]);
     }
+
     private function loyaltyPointCredit(float $amount): int
     {
         $rate = (int) app(BusinessSettingService::class)->value('loyalty_point_exchange_rate', false);
 
         return (int) ($amount / ($rate == 0 ? 1 : app(BusinessSettingService::class)->value('loyalty_point_exchange_rate', false)));
     }
+
     private function bestBonusOfType(string $bonusType, mixed $addAmount): ?WalletBonus
     {
         return app(WalletBonusService::class)->findBestForAmount($bonusType, $addAmount);

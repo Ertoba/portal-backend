@@ -52,12 +52,13 @@ class MonthlyOrderReminderJob implements ShouldQueue
                 return;
             }
 
-            $message = $notification->translations->first()->value ?? $notification->message;
+            $locale = \App\Support\Notification\NotificationLocale::normalize($user->current_language_key);
+            $message = app(\App\Services\System\NotificationMessageService::class)->localizedTemplate($notification, $locale, 'monthly_body');
             if (trim((string) $message) === '') {
                 return;
             }
 
-            $title = translate('Time to reorder!');
+            $title = \App\Support\Notification\NotificationLocale::text('monthly_title', [], $locale);
             $body  = NotificationText::format(
                 value: $message,
                 user_name: trim(($user->f_name ?? '') . ' ' . ($user->l_name ?? '')),

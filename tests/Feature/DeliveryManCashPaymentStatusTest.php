@@ -8,6 +8,7 @@ use App\Http\Middleware\DmTokenIsValid;
 use App\Models\DeliveryMan;
 use App\Models\PaymentRequest;
 use App\Services\DeliveryMan\DeliveryManWalletService;
+use App\Services\KeepzGatewayLifecycleService;
 use App\Support\Payment\KeepzCashCollectionSettlement;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -95,6 +96,7 @@ final class DeliveryManCashPaymentStatusTest extends TestCase
         // without unrelated global feature/config fixtures.
         Route::get(self::STATUS_PATH, [WalletController::class, 'cashPaymentStatus'])->middleware(DmTokenIsValid::class);
         Route::post('/api/testing/make-collected-cash-payment', [WalletController::class, 'collectCashPayment'])->middleware(DmTokenIsValid::class);
+        Route::post('/api/testing/cancel-collected-cash-payment', [WalletController::class, 'cancelCashPayment'])->middleware(DmTokenIsValid::class);
     }
 
     protected function tearDown(): void
@@ -323,6 +325,141 @@ final class DeliveryManCashPaymentStatusTest extends TestCase
         parse_str(parse_url($statusUrl, PHP_URL_QUERY), $query);
         $this->assertSame(['payment_id' => self::PAYMENT_ID], $query);
         Http::assertNothingSent();
+    }
+
+    public function test_cancel_route_requires_owner_and_post_and_exposes_capability(): void
+    {
+        $this->payment();
+        $gateway = Mockery::mock(KeepzGatewayLifecycleService::class);
+        $gateway->shouldNotReceive('cancel');
+        $this->app->instance(KeepzGatewayLifecycleService::class, $gateway);
+        $route = Route::getRoutes()->getByName('deliveryman_cash_payment_cancel');
+        $this->assertContains('POST', $route->methods());
+        $this->assertContains('dm.api', $route->gatherMiddleware());
+        $this->postJson('/api/testing/cancel-collected-cash-payment', ['payment_id' => self::PAYMENT_ID])->assertUnauthorized();
+        $this->postJson('/api/testing/cancel-collected-cash-payment', ['token' => 'other-token', 'payment_id' => self::PAYMENT_ID])->assertNotFound();
+        $this->postJson('/api/testing/cancel-collected-cash-payment', ['token' => 'owner-token', 'payment_id' => 'invalid'])->assertNotFound();
+        $this->getJson(self::STATUS_PATH.'?token=owner-token')->assertOk()->assertJsonPath('content.supports_cancellation', true);
+        $this->assertSame(0, DB::table('account_transactions')->count());
+    }
+
+    public function test_confirmed_cancel_is_idempotent_and_never_moves_cash(): void
+    {
+        $payment = $this->payment();
+        $gateway = Mockery::mock(KeepzGatewayLifecycleService::class);
+        $gateway->shouldReceive('cancel')->once()->andReturnUsing(static function (PaymentRequest $owned): array {
+            $metadata = json_decode($owned->additional_data, true);
+            $metadata['keepz_failure_handled'] = 'provider-confirmed';
+            $metadata['keepz_failure_status'] = 'canceled';
+            $owned->additional_data = json_encode($metadata);
+            $owned->save();
+            return ['state' => 'terminal', 'provider_status' => 'canceled'];
+        });
+        $this->app->instance(KeepzGatewayLifecycleService::class, $gateway);
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $this->postJson('/api/testing/cancel-collected-cash-payment', ['token' => 'owner-token', 'payment_id' => self::PAYMENT_ID])
+                ->assertOk()->assertJsonPath('content.status', 'failed')->assertJsonPath('content.cancellation_confirmed', true)
+                ->assertJsonPath('content.is_paid', false)->assertHeader('Cache-Control', 'no-store, private');
+        }
+        $this->assertFalse((bool) $payment->fresh()->is_paid);
+        $this->assertSame(0, DB::table('account_transactions')->count());
+        $this->assertEquals(50, DB::table('delivery_man_wallets')->value('collected_cash'));
+        $this->assertEquals(0, DB::table('admin_wallets')->value('digital_received'));
+    }
+
+    public function test_unknown_or_unavailable_cancel_never_reports_cancellation(): void
+    {
+        $this->payment();
+        $gateway = Mockery::mock(KeepzGatewayLifecycleService::class);
+        $gateway->shouldReceive('cancel')->once()->andReturn(['state' => 'unknown']);
+        $this->app->instance(KeepzGatewayLifecycleService::class, $gateway);
+        $this->postJson('/api/testing/cancel-collected-cash-payment', ['token' => 'owner-token', 'payment_id' => self::PAYMENT_ID])
+            ->assertOk()->assertJsonPath('content.status', 'pending')->assertJsonPath('content.cancellation_confirmed', false);
+        $this->assertSame(0, DB::table('account_transactions')->count());
+        $gateway = Mockery::mock(KeepzGatewayLifecycleService::class);
+        $gateway->shouldReceive('cancel')->once()->andThrow(new \RuntimeException('test-only unavailable provider'));
+        $this->app->instance(KeepzGatewayLifecycleService::class, $gateway);
+        $this->postJson('/api/testing/cancel-collected-cash-payment', ['token' => 'owner-token', 'payment_id' => self::PAYMENT_ID])
+            ->assertOk()->assertJsonPath('content.status', 'pending')->assertJsonPath('content.cancellation_confirmed', false);
+    }
+
+    public function test_verified_success_racing_close_wins_and_settles_only_once(): void
+    {
+        $payment = $this->payment();
+        $gateway = Mockery::mock(KeepzGatewayLifecycleService::class);
+        $gateway->shouldReceive('cancel')->once()->andReturnUsing(function () use ($payment): array {
+            $this->verifiedSuccess($payment);
+            return ['state' => 'paid'];
+        });
+        $this->app->instance(KeepzGatewayLifecycleService::class, $gateway);
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $this->postJson('/api/testing/cancel-collected-cash-payment', ['token' => 'owner-token', 'payment_id' => self::PAYMENT_ID])
+                ->assertOk()->assertJsonPath('content.status', 'success')->assertJsonPath('content.cancellation_confirmed', false)
+                ->assertJsonPath('content.is_settled', true);
+        }
+        $this->assertSame(1, DB::table('account_transactions')->count());
+        $this->assertEquals(40, DB::table('delivery_man_wallets')->value('collected_cash'));
+        $this->assertEquals(10, DB::table('admin_wallets')->value('digital_received'));
+    }
+
+    public function test_recovery_success_and_receipt_are_atomic_on_hook_failure(): void
+    {
+        $payment = $this->payment();
+        DB::table('admin_wallets')->delete();
+        $reflection = new ReflectionClass(KeepzGatewayLifecycleService::class);
+        $gateway = $reflection->newInstanceWithoutConstructor();
+        try {
+            $reflection->getMethod('finalizeSuccessfulPayment')->invoke($gateway, $payment, ['integratorOrderId' => self::PAYMENT_ID, 'status' => 'SUCCESS']);
+            $this->fail('Recovery must roll back when its settlement hook fails.');
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $exception) {
+            $this->assertFalse((bool) $payment->fresh()->is_paid);
+        }
+        $this->assertSame(0, DB::table('account_transactions')->count());
+        $this->assertEquals(50, DB::table('delivery_man_wallets')->value('collected_cash'));
+    }
+
+    public function test_stale_cancellation_or_absence_cannot_overwrite_paid_receipt(): void
+    {
+        $stale = $this->payment();
+        $this->verifiedSuccess($stale);
+        $receipt = $stale->fresh()->additional_data;
+        $reflection = new ReflectionClass(KeepzGatewayLifecycleService::class);
+        $gateway = $reflection->newInstanceWithoutConstructor();
+        $reflection->getMethod('markTerminal')->invoke($gateway, $stale, 'canceled', ['integratorOrderId' => self::PAYMENT_ID]);
+        $reflection->getMethod('markAbsent')->invoke($gateway, $stale, ['statusCode' => 6005]);
+        $this->assertSame($receipt, $stale->fresh()->additional_data);
+        $this->assertSame(1, DB::table('account_transactions')->count());
+        $this->assertTrue(KeepzCashCollectionSettlement::hasReceipt($stale->fresh()));
+    }
+
+    public function test_refund_related_provider_states_never_release_an_unpaid_retry(): void
+    {
+        $payment = $this->payment();
+        foreach (['refund_requested', 'partially_refunded', 'refunded_failed'] as $status) {
+            $payment->additional_data = json_encode(['cash_collection_verification_version' => 1, 'keepz_failure_handled' => 'old-marker', 'keepz_failure_status' => $status]);
+            $payment->save();
+            $this->assertSame('pending', app(DeliveryManWalletService::class)->cashPaymentStatus($payment)['status']);
+        }
+    }
+
+    public function test_canceled_session_cannot_create_an_order_again_and_creation_is_transactional(): void
+    {
+        $payment = $this->payment();
+        $reflection = new ReflectionClass(KeepzPaymentController::class);
+        $controller = $reflection->newInstanceWithoutConstructor();
+        $creates = 0;
+        $create = function () use (&$creates): string {
+            $this->assertGreaterThan(0, DB::transactionLevel());
+            $creates++;
+            return 'test-only-created';
+        };
+        $this->assertSame('test-only-created', $reflection->getMethod('withCreationLock')->invoke($controller, self::PAYMENT_ID, $create));
+        $payment->additional_data = json_encode(['cash_collection_verification_version' => 1, 'keepz_failure_handled' => 'provider-confirmed']);
+        $payment->save();
+        $response = $reflection->getMethod('withCreationLock')->invoke($controller, self::PAYMENT_ID, $create);
+        $this->assertSame(409, $response->getStatusCode());
+        $this->assertSame(1, $creates);
+        $this->assertSame(0, DB::transactionLevel());
     }
 
     public function test_only_new_keepz_payments_get_the_receipt_verification_marker(): void

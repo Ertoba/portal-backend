@@ -118,6 +118,20 @@ class KeepzGatewayLifecycleService
 
     public function cancel(PaymentRequest $payment): array
     {
+        return DB::transaction(function () use ($payment): array {
+            $locked = PaymentRequest::query()->whereKey($payment->id)->lockForUpdate()->first();
+            if ($locked === null) {
+                return $this->result('unknown', null, 'payment_not_found');
+            }
+            return $this->cancelLocked($locked);
+        }, 3);
+    }
+
+    private function cancelLocked(PaymentRequest $payment): array
+    {
+        if ((bool) $payment->is_paid) {
+            return $this->result('paid', 'success');
+        }
         if (!$this->isConfigured()) {
             return $this->result('unknown', null, 'keepz_not_configured');
         }
@@ -132,6 +146,9 @@ class KeepzGatewayLifecycleService
             : null;
 
         if (in_array($status, ['canceled', 'cancelled'], true)) {
+            if (! KeepzStatusIdentity::matches((string) $payment->id, $payload)) {
+                return $this->result('unknown', $status, 'provider_order_id_mismatch');
+            }
             $this->markTerminal($payment, 'canceled', $payload);
             return $this->result('terminal', 'canceled', null, $payload);
         }
@@ -191,13 +208,19 @@ class KeepzGatewayLifecycleService
 
     private function markAbsent(PaymentRequest $payment, array $payload): void
     {
-        $metadata = $this->metadata($payment);
-        $handledAt = now()->toIso8601String();
-        $metadata['keepz_recovery_absent_at'] = $handledAt;
-        $metadata['keepz_recovery_absent_payload'] = $this->safePayload($payload);
-        $metadata['keepz_failure_handled'] = $metadata['keepz_failure_handled'] ?? $handledAt;
-        $metadata['keepz_failure_status'] = 'provider_order_absent';
-        $this->storeMetadata($payment, $metadata);
+        DB::transaction(function () use ($payment, $payload): void {
+            $locked = PaymentRequest::query()->whereKey($payment->id)->lockForUpdate()->first();
+            if ($locked === null || (bool) $locked->is_paid) {
+                return;
+            }
+            $metadata = $this->metadata($locked);
+            $handledAt = now()->toIso8601String();
+            $metadata['keepz_recovery_absent_at'] = $handledAt;
+            $metadata['keepz_recovery_absent_payload'] = $this->safePayload($payload);
+            $metadata['keepz_failure_handled'] = $metadata['keepz_failure_handled'] ?? $handledAt;
+            $metadata['keepz_failure_status'] = 'provider_order_absent';
+            $this->storeMetadata($locked, $metadata);
+        }, 3);
     }
 
     private function finalizeSuccessfulPayment(PaymentRequest $payment, array $payload): void
@@ -211,32 +234,27 @@ class KeepzGatewayLifecycleService
             ?? $payment->id
         );
 
-        $updatedRows = PaymentRequest::where('id', $payment->id)
-            ->where('is_paid', 0)
-            ->update([
-                'payment_method' => 'keepz',
-                'is_paid' => 1,
-                'transaction_id' => $transactionId,
-            ]);
+        // Recovery may race the gateway callback. Paid state, receipt and
+        // accounting must commit together, exactly as in the callback path.
+        DB::transaction(function () use ($payment, $payload, $transactionId): void {
+            $locked = PaymentRequest::query()->whereKey($payment->id)->lockForUpdate()->first();
+            if ($locked === null || (bool) $locked->is_paid) {
+                return;
+            }
+            $locked->payment_method = 'keepz';
+            $locked->is_paid = 1;
+            $locked->transaction_id = $transactionId;
+            $metadata = $this->metadata($locked);
+            $metadata['keepz_recovery_paid_at'] = now()->toIso8601String();
+            $metadata['keepz_recovery_status'] = $this->safePayload($payload);
+            $locked->additional_data = json_encode($metadata, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $locked->saveOrFail();
 
-        if ($updatedRows !== 1) {
-            return;
-        }
-
-        $updatedPayment = PaymentRequest::find($payment->id);
-        if (!$updatedPayment) {
-            return;
-        }
-
-        $metadata = $this->metadata($updatedPayment);
-        $metadata['keepz_recovery_paid_at'] = now()->toIso8601String();
-        $metadata['keepz_recovery_status'] = $this->safePayload($payload);
-        $this->storeMetadata($updatedPayment, $metadata);
-
-        $successHook = (string) $updatedPayment->success_hook;
-        if ($successHook !== '' && function_exists($successHook)) {
-            call_user_func($successHook, $updatedPayment);
-        }
+            $successHook = (string) $locked->success_hook;
+            if ($successHook !== '' && function_exists($successHook)) {
+                call_user_func($successHook, $locked);
+            }
+        }, 3);
     }
 
     private function matchesPaymentRequest(PaymentRequest $payment, array $payload): bool
@@ -268,22 +286,24 @@ class KeepzGatewayLifecycleService
 
     private function markTerminal(PaymentRequest $payment, ?string $status, ?array $payload = null): void
     {
-        $metadata = $this->metadata($payment);
-        $handledAt = now()->toIso8601String();
-        $metadata['keepz_recovery_terminal_status'] = $status;
-        $metadata['keepz_recovery_terminal_at'] = $handledAt;
-
-        // The stock 6amMart gateway callback invokes order_failed() for a
-        // terminal payment. Marking it handled prevents a late canceled
-        // callback from reverting an order that has already been recovered to
-        // a new card attempt or switched to cash on delivery.
-        $metadata['keepz_failure_handled'] = $metadata['keepz_failure_handled'] ?? $handledAt;
-        $metadata['keepz_failure_status'] = $status;
-
-        if ($payload !== null) {
-            $metadata['keepz_recovery_terminal_payload'] = $this->safePayload($payload);
-        }
-        $this->storeMetadata($payment, $metadata);
+        DB::transaction(function () use ($payment, $status, $payload): void {
+            $locked = PaymentRequest::query()->whereKey($payment->id)->lockForUpdate()->first();
+            if ($locked === null || (bool) $locked->is_paid) {
+                return;
+            }
+            $metadata = $this->metadata($locked);
+            $handledAt = now()->toIso8601String();
+            $metadata['keepz_recovery_terminal_status'] = $status;
+            $metadata['keepz_recovery_terminal_at'] = $handledAt;
+            // Preserve a concurrently committed receipt and never demote paid
+            // money because a cancellation response arrived later.
+            $metadata['keepz_failure_handled'] = $metadata['keepz_failure_handled'] ?? $handledAt;
+            $metadata['keepz_failure_status'] = $status;
+            if ($payload !== null) {
+                $metadata['keepz_recovery_terminal_payload'] = $this->safePayload($payload);
+            }
+            $this->storeMetadata($locked, $metadata);
+        }, 3);
     }
 
     private function metadata(PaymentRequest $payment): array

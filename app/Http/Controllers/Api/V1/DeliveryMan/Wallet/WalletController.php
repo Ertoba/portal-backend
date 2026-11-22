@@ -47,6 +47,7 @@ class WalletController extends BaseApiController
             return $this->responseFormatter(config('response.default_200'), [
                 'verification_version' => 1,
                 'supports_embedded_keepz' => true,
+                'supports_cancellation' => true,
             ])->header('Cache-Control', 'private, no-store');
         }
 
@@ -57,6 +58,17 @@ class WalletController extends BaseApiController
         }
 
         return $this->responseFormatter(config('response.default_200'), $this->walletService->cashPaymentStatus($payment))
+            ->header('Cache-Control', 'private, no-store');
+    }
+
+    public function cancelCashPayment(Request $request): JsonResponse
+    {
+        $payment = $this->walletService->ownedCashPayment($this->deliveryMan(), $request->input('payment_id'));
+        if ($payment === null) {
+            return $this->errorResponse(config('response.default_404'), 'Payment not found', 'payment_id');
+        }
+
+        return $this->responseFormatter(config('response.default_200'), $this->walletService->cancelCashPayment($payment))
             ->header('Cache-Control', 'private, no-store');
     }
 

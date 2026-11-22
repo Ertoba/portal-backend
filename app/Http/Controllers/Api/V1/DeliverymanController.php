@@ -606,12 +606,11 @@ class DeliverymanController extends Controller
 
         $fcm_token = $order->is_guest == 0 ? $order?->customer?->cm_firebase_token : $order?->guest?->fcm_token;
 
-        $value = Helpers::order_status_update_message('accepted', $order->module->module_type);
-        $value = Helpers::text_variable_data_format(value: $value, store_name: $order->store?->name, order_id: $order->id, user_name: "{$order?->customer?->f_name} {$order?->customer?->l_name}", delivery_man_name: "{$order->delivery_man?->f_name} {$order->delivery_man?->l_name}");
+        $value = \App\Support\Notification\NotificationText::forOrderStatus($order, 'accepted');
         try {
             if ($value && $fcm_token && Helpers::getNotificationStatusData('customer', 'customer_order_notification', 'push_notification_status')) {
                 $data = [
-                    'title' => translate('Order_Notification'),
+                    'title' => \App\Support\Notification\NotificationLocale::text('order_title', [], \App\Support\Notification\NotificationLocale::forOrder($order)),
                     'description' => $value,
                     'order_id' => $order['id'],
                     'image' => '',
@@ -699,19 +698,15 @@ class DeliverymanController extends Controller
                 ],
             ], 404);
         }
-        $value = translate('your_order_is_ready_to_be_delivered,_plesae_share_your_otp_with_delivery_man.') . ' ' . translate('otp:') . $order->otp . ', ' . translate('order_id:') . $order->id;
+        $data = \App\Support\Notification\NotificationLocale::render(
+            \App\Support\Notification\NotificationMessages::orderReadyOtp($order),
+            \App\Support\Notification\NotificationLocale::forOrder($order),
+        );
+        $value = $data['description'];
         try {
 
             $fcm_token = $order->is_guest == 0 ? $order?->customer?->cm_firebase_token : $order?->guest?->fcm_token;
             if ($value && $fcm_token && Helpers::getNotificationStatusData('customer', 'customer_delivery_verification', 'push_notification_status')) {
-                $data = [
-                    'title' => translate('messages.order_ready_to_be_delivered'),
-                    'description' => $value,
-                    'order_id' => $order->id,
-                    'image' => '',
-                    'type' => 'otp',
-                ];
-
                 Helpers::send_push_notif_to_device($fcm_token, $data);
                 DB::table('user_notifications')->insert([
                     'data' => json_encode($data),

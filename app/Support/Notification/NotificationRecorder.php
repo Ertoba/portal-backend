@@ -9,6 +9,7 @@ class NotificationRecorder
 {
     public static function saveForCustomer(mixed $userId, array $data, ?string $orderType = null): void
     {
+        $data = NotificationLocale::forCustomer($userId, $data);
         self::save(['user_id' => $userId], $data, $orderType);
     }
 
@@ -34,6 +35,8 @@ class NotificationRecorder
         if (blank($ownerId) || is_bool($ownerId) || (is_numeric($ownerId) && (int) $ownerId <= 0)) {
             return;
         }
+
+        unset($data[NotificationLocale::SPEC]);
 
         try {
             UserNotification::create(array_filter(

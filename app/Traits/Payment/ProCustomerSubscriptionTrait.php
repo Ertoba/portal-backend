@@ -490,8 +490,8 @@ trait ProCustomerSubscriptionTrait
             user: $user,
             messageKey: 'subscription_activated',
             title: $mode === 'renew'
-                ? translate('messages.Subscription Renewed')
-                : translate('Subscription activated'),
+                ? \App\Support\Notification\NotificationLocale::text('subscription_renewed_title', [], $user->current_language_key)
+                : \App\Support\Notification\NotificationLocale::text('subscription_activated_title', [], $user->current_language_key),
             type: 'customer_subscription_activated',
             dataId: $subscription->id,
         );
@@ -708,7 +708,7 @@ trait ProCustomerSubscriptionTrait
 
         static $notificationMessageMemo = [];
 
-        $locale  = $user->current_language_key ?: 'en';
+        $locale  = \App\Support\Notification\NotificationLocale::normalize($user->current_language_key);
         $memoKey = $messageKey.'|'.$locale;
 
         if (!array_key_exists($memoKey, $notificationMessageMemo)) {
@@ -720,10 +720,13 @@ trait ProCustomerSubscriptionTrait
         if (!$notificationMessage) return false;
 
         $description = NotificationText::format(
-            value: $notificationMessage->message,
+            value: app(NotificationMessageService::class)->localizedTemplate($notificationMessage, $locale, $messageKey.'_body'),
             user_name: trim($user->f_name . ' ' . $user->l_name),
         );
 
+        if ($messageKey !== 'subscription_activated') {
+            $title = \App\Support\Notification\NotificationLocale::text($messageKey.'_title', [], $locale);
+        }
         $data = NotificationMessages::proCustomerSubscription($title, $description, $type, $dataId);
 
         try {

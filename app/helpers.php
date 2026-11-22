@@ -874,31 +874,61 @@ if (! function_exists('service_booking_failed')) {
 
 if (! function_exists('wallet_success')) {
     function wallet_success($data) {
-        $order = WalletPayment::find($data->attribute_id);
-        $order->payment_method=$data->payment_method;
-        $order->payment_status='success';
-        $order->save();
-        $wallet_transaction = app(WalletTransactionService::class)->recordWalletTransaction($data->payer_id, $data->payment_amount, 'add_fund',$data->payment_method);
+        if ($data->payment_method === 'keepz') {
+            $wallet_transaction = app(\App\Support\Payment\KeepzWalletSettlement::class)->settle($data);
+            if (! $wallet_transaction) {
+                return;
+            }
+        } else {
+            $order = WalletPayment::find($data->attribute_id);
+            $order->payment_method=$data->payment_method;
+            $order->payment_status='success';
+            $order->save();
+            $wallet_transaction = app(WalletTransactionService::class)->recordWalletTransaction($data->payer_id, $data->payment_amount, 'add_fund',$data->payment_method);
+        }
         if($wallet_transaction)
         {
-            try{
-                Helpers::add_fund_push_notification($data->payer_id);
-                if(SendNotification::canSendMail('add_fund_mail_status_user', 'customer', 'customer_add_fund_to_wallet')) {
-                    SendNotification::mail($wallet_transaction->user?->getRawOriginal('email'), new \App\Mail\AddFundToWallet($wallet_transaction));
+            $notify = static function () use ($data, $wallet_transaction): void {
+                try {
+                    Helpers::add_fund_push_notification($data->payer_id);
+                    if(SendNotification::canSendMail('add_fund_mail_status_user', 'customer', 'customer_add_fund_to_wallet')) {
+                        SendNotification::mail($wallet_transaction->user?->getRawOriginal('email'), new \App\Mail\AddFundToWallet($wallet_transaction));
+                    }
+                } catch (\Throwable $ex) {
+                    Log::error('helpers.wallet_success_failed', [
+                        'error' => $ex->getMessage(),
+                        'file' => $ex->getFile().':'.$ex->getLine(),
+                    ]);
                 }
-            }catch(\Exception $ex)
-            {
-                Log::error('helpers.wallet_success_failed', [
-                    'error' => $ex->getMessage(),
-                    'file' => $ex->getFile().':'.$ex->getLine(),
-                ]);
+            };
+            if ($data->payment_method === 'keepz') {
+                // Only newly credited payments reach here. Do not announce funds
+                // while an enclosing verified callback transaction can roll back.
+                DB::afterCommit($notify);
+            } else {
+                $notify();
             }
         }
     }
 }
 
-if (! function_exists('wallet_success')) {
+if (! function_exists('wallet_failed')) {
     function wallet_failed($data) {
+        if ($data->payment_method === 'keepz') {
+            \Illuminate\Support\Facades\DB::transaction(function () use ($data): void {
+                $payment = \App\Models\PaymentRequest::whereKey($data->id)->lockForUpdate()->first();
+                $wallet = $payment ? WalletPayment::whereKey($payment->attribute_id)->lockForUpdate()->first() : null;
+                if (! $payment || ! $wallet || (int) $payment->is_paid === 1
+                    || $wallet->payment_status === 'success'
+                    || ! \App\Support\Payment\KeepzWalletSettlement::matches($payment, $wallet)) {
+                    return;
+                }
+                $wallet->payment_status = 'failed';
+                $wallet->payment_method = 'keepz';
+                $wallet->save();
+            }, 3);
+            return;
+        }
         $order = WalletPayment::find($data->attribute_id);
         $order->payment_status='failed';
         $order->payment_method=$data->payment_method;

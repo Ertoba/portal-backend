@@ -4156,21 +4156,18 @@ class Helpers
     
                 if ($order->is_guest) {
                     $customer_details = json_decode($order['delivery_address'], true);
-                    $value = self::order_status_update_message($status, $order->module->module_type, 'en');
-                    $value = self::text_variable_data_format(value: $value, store_name: $order->store?->name, order_id: $order->id, user_name: "{$customer_details['contact_person_name']}", delivery_man_name: "{$order->delivery_man?->f_name} {$order->delivery_man?->l_name}");
+                    $value = \App\Support\Notification\NotificationText::forOrderStatus($order, $status, (string) ($customer_details['contact_person_name'] ?? ''));
                     $user_fcm = $order->guest->fcm_token;
     
                 } else {
     
-                    $value = self::order_status_update_message($status, $order->module->module_type, $order->customer ?
-                        $order->customer->current_language_key : 'en');
-                    $value = self::text_variable_data_format(value: $value, store_name: $order->store?->name, order_id: $order->id, user_name: "{$order->customer?->f_name} {$order->customer?->l_name}", delivery_man_name: "{$order->delivery_man?->f_name} {$order->delivery_man?->l_name}");
+                    $value = \App\Support\Notification\NotificationText::forOrderStatus($order, $status);
                     $user_fcm = $order?->customer?->cm_firebase_token;
                 }
     
                 if (self::getNotificationStatusData('customer', 'customer_order_notification', 'push_notification_status') && $value && $user_fcm) {
                     $data = [
-                        'title' => translate('Order_Notification'),
+                        'title' => \App\Support\Notification\NotificationLocale::text('order_title', [], \App\Support\Notification\NotificationLocale::forOrder($order)),
                         'description' => $value,
                         'order_id' => $order->id,
                         'image' => '',

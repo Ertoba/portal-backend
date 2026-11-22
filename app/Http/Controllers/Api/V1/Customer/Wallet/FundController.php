@@ -27,7 +27,11 @@ class FundController extends BaseApiController
         );
 
         return $redirectLink
-            ? $this->responseFormatter(config('response.default_store_201'), ['redirect_link' => $redirectLink])
+            ? $this->responseFormatter(config('response.default_store_201'), [
+                'redirect_link' => $redirectLink,
+                // Capability gate: older servers retain their existing flow.
+                'embedded_keepz_wallet' => $request->input('payment_method') === 'keepz',
+            ])
             : $this->responseFormatter(config('response.default_404'));
     }
 }

@@ -21,6 +21,7 @@ class SendNotification
 
     public static function sendToDevice(mixed $token, array $data, ?string $webPushLink = null): void
     {
+        $data = NotificationLocale::forCustomerToken($token, $data);
         self::deliver(self::deviceMessage((string) $token, $data, $webPushLink), ['kind' => 'device']);
     }
 
@@ -225,6 +226,7 @@ class SendNotification
 
     public static function pushToCustomer(mixed $userId, mixed $token, array $data, ?string $orderType = null, ?string $webPushLink = null, bool $isGuest = false): void
     {
+        $data = $isGuest ? NotificationLocale::render($data, app()->getLocale()) : NotificationLocale::forCustomer($userId, $data);
         self::sendToDevice($token, $data, $webPushLink);
 
         if ($isGuest) {

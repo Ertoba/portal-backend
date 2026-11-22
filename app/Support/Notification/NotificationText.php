@@ -6,10 +6,10 @@ use App\Services\System\NotificationMessageService;
 
 class NotificationText
 {
-    public static function forOrderStatus($order, mixed $status, ?string $userName = null, string $locale = 'en'): mixed
+    public static function forOrderStatus($order, mixed $status, ?string $userName = null, ?string $locale = null): mixed
     {
         return self::format(
-            value: app(NotificationMessageService::class)->forOrderStatus($status, $order?->module?->module_type, $locale),
+            value: app(NotificationMessageService::class)->forOrderStatus($status, $order?->module?->module_type, $locale ?? NotificationLocale::forOrder($order)),
             store_name: $order?->store?->name,
             order_id: $order?->id,
             user_name: $userName ?? "{$order?->customer?->f_name} {$order?->customer?->l_name}",

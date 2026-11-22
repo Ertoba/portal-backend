@@ -1533,7 +1533,7 @@ class OrderService extends BaseService
         $fcmToken = $order->is_guest == 0 ? $order?->customer?->cm_firebase_token : $order?->guest?->fcm_token;
 
         $message = NotificationText::format(
-            value: app(NotificationMessageService::class)->forOrderStatus('accepted', $order->module->module_type),
+            value: app(NotificationMessageService::class)->forOrderStatus('accepted', $order->module->module_type, \App\Support\Notification\NotificationLocale::forOrder($order)),
             store_name: $order->store?->name,
             order_id: $order->id,
             user_name: "{$order?->customer?->f_name} {$order?->customer?->l_name}",
@@ -1543,7 +1543,7 @@ class OrderService extends BaseService
         try {
             if ($message && $fcmToken && SendNotification::channelEnabled('customer', 'customer_order_notification', 'push_notification_status')) {
                 SendNotification::sendToDevice($fcmToken, [
-                    'title' => translate('Order notification'),
+                    'title' => \App\Support\Notification\NotificationLocale::text('order_title', [], \App\Support\Notification\NotificationLocale::forOrder($order)),
                     'description' => $message,
                     'order_id' => $order['id'],
                     'image' => '',

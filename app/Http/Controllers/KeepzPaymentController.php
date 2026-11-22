@@ -10,6 +10,7 @@ use App\Support\Payment\KeepzFailureFinalizer;
 use App\Support\Payment\KeepzStatusIdentity;
 use App\Support\Payment\KeepzVerifiedFailure;
 use App\Support\Payment\KeepzCashCollectionSettlement;
+use App\Support\Payment\KeepzWalletSettlement;
 use App\Traits\Processor;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
@@ -52,6 +53,28 @@ class KeepzPaymentController extends Controller
     }
 
     public function payment(Request $request)
+    {
+        return $this->withCreationLock($request->input('payment_id'), fn () => $this->hostedPayment($request));
+    }
+
+    /** Serialize provider creation, cancellation and callback metadata per ID. */
+    private function withCreationLock(mixed $paymentId, callable $create)
+    {
+        if (! is_string($paymentId) || ! Str::isUuid($paymentId)) {
+            return $create(); // Preserve the existing input validation response.
+        }
+
+        return DB::transaction(function () use ($paymentId, $create) {
+            $locked = PaymentRequest::query()->whereKey($paymentId)->lockForUpdate()->first();
+            if ($locked && ! (bool) $locked->is_paid
+                && ! empty($this->getPaymentMetadata($locked)['keepz_failure_handled'])) {
+                return response()->json(['message' => 'This payment session is no longer active.'], 409);
+            }
+            return $create();
+        }, 3);
+    }
+
+    private function hostedPayment(Request $request)
     {
         $validator = Validator::make($request->all(), [
             'payment_id' => 'required|uuid',
@@ -120,6 +143,11 @@ class KeepzPaymentController extends Controller
     }
 
     public function mobileIntentById(string $paymentId, Request $request)
+    {
+        return $this->withCreationLock($paymentId, fn () => $this->mobileIntent($paymentId, $request));
+    }
+
+    private function mobileIntent(string $paymentId, Request $request)
     {
         $request->merge(['payment_id' => $paymentId]);
 
@@ -1078,8 +1106,8 @@ class KeepzPaymentController extends Controller
                 return 'amount_or_currency_mismatch';
             }
 
-            if (KeepzCashCollectionSettlement::handles($payment)) {
-                // Never publish is_paid before the cash ledger and its
+            if (KeepzCashCollectionSettlement::handles($payment) || KeepzWalletSettlement::handles($payment)) {
+                // Never publish is_paid before the cash/wallet ledger and its
                 // payment-specific receipt commit. Hook errors roll back all
                 // bookkeeping and can be retried by the verified callback.
                 DB::transaction(function () use ($payment, $payload): void {

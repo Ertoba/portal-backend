@@ -218,20 +218,8 @@ class CustomerController extends Controller
 
             if (isset($customer->cm_firebase_token) && SendNotification::channelEnabled('customer', $push_key, 'push_notification_status')) {
                 $data = $suspended
-                    ? [
-                        'title' => translate('messages.suspended'),
-                        'description' => translate('messages.Your account has been blocked'),
-                        'order_id' => '',
-                        'image' => '',
-                        'type' => 'block'
-                    ]
-                    : [
-                        'title' => translate('messages.Account activation'),
-                        'description' => translate('messages.Your account has been activated'),
-                        'order_id' => '',
-                        'image' => '',
-                        'type' => 'unblock'
-                    ];
+                    ? \App\Support\Notification\NotificationLocale::message('account_suspended_title', 'account_suspended_body', [], ['type' => 'block'])
+                    : \App\Support\Notification\NotificationLocale::message('account_activated_title', 'account_activated_body', [], ['type' => 'unblock']);
 
                 SendNotification::pushToCustomer($customer->id, $customer->cm_firebase_token, $data);
             }

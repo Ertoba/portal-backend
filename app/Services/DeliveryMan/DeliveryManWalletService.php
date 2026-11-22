@@ -6,6 +6,7 @@ use App\Models\DeliveryMan;
 use App\Models\DeliveryManWallet;
 use App\Models\PaymentRequest;
 use App\Services\BaseService;
+use App\Services\KeepzGatewayLifecycleService;
 use App\Support\Payment\KeepzCashCollectionSettlement;
 use App\Traits\Payment\PaymentRedirectLinkTrait;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -63,7 +64,13 @@ class DeliveryManWalletService extends BaseService
         $paid = (bool) $payment->is_paid;
         $settled = $paid && KeepzCashCollectionSettlement::hasReceipt($payment);
         $metadata = json_decode($payment->additional_data ?? '[]', true);
-        $failed = ! $paid && ! empty($metadata['keepz_failure_handled']);
+        // Refund states imply money was paid before. Never treat them as an
+        // unpaid decline that permits another transfer merely because a local
+        // paid flag is stale or incomplete.
+        $unpaidTerminal = in_array(strtolower((string) ($metadata['keepz_failure_status'] ?? '')), [
+            'failed', 'failure', 'canceled', 'cancelled', 'expired', 'provider_order_absent',
+        ], true);
+        $failed = ! $paid && ! empty($metadata['keepz_failure_handled']) && $unpaidTerminal;
 
         return [
             'payment_id' => (string) $payment->id,
@@ -71,6 +78,27 @@ class DeliveryManWalletService extends BaseService
             'is_paid' => $paid,
             'is_settled' => $settled,
         ];
+    }
+
+    /** Closing a modal is not proof that the provider stopped taking money. */
+    public function cancelCashPayment(PaymentRequest $payment): array
+    {
+        $status = $this->cashPaymentStatus($payment);
+        if ($status['status'] === 'pending' && ! $status['is_paid']) {
+            try {
+                app(KeepzGatewayLifecycleService::class)->cancel($payment);
+            } catch (\Throwable $exception) {
+                // Unknown cancellation must retain the session, not permit a
+                // second transfer while the first could still be processing.
+                \Illuminate\Support\Facades\Log::warning('Cash payment cancellation could not be verified', [
+                    'payment_id' => (string) $payment->id,
+                ]);
+            }
+            $payment = $payment->fresh() ?? $payment;
+            $status = $this->cashPaymentStatus($payment);
+        }
+
+        return $status + ['cancellation_confirmed' => $status['status'] === 'failed'];
     }
 
     public function adjust(mixed $deliveryManId): array

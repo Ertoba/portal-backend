@@ -2,6 +2,8 @@
 
 namespace App\Support\Notification\Messages;
 
+use App\Support\Notification\NotificationLocale;
+
 trait OrderMessages
 {
     public static function newOrder($order = null, array $extra = []): array
@@ -17,12 +19,10 @@ trait OrderMessages
             ], $extra),
         );
     }
-    public static function orderStatus($order, string $description, array $extra = []): array
+    public static function orderStatus($order, string $description, array $extra = [], ?string $locale = null): array
     {
-        return self::make(
-            translate('Order notification'),
-            $description,
-            array_merge(['type' => 'order_status', 'order_id' => $order?->id ?? ''], $extra),
-        );
+        return NotificationLocale::message('order_title', null, [],
+            array_merge(['type' => 'order_status', 'order_id' => $order?->id ?? '', 'description' => $description], $extra),
+            $locale ?? app()->getLocale());
     }
 }

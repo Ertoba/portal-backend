@@ -3,63 +3,42 @@
 namespace App\Support\Notification\Messages;
 
 use App\Services\System\CurrencyService;
+use App\Support\Notification\NotificationLocale;
 
 trait CustomerMessages
 {
     public static function referralWalletCredit(mixed $amount, ?string $referredName, array $extra = []): array
     {
-        return array_merge([
-            'title' => translate('messages.Congratulation'),
-            'description' => translate('You have received').' '.app(CurrencyService::class)->format($amount).' '.translate('in your wallet as').' '.$referredName.' '.translate('You referred completed their first order'),
-        ], $extra, ['image' => '', 'type' => 'referral_code']);
+        return NotificationLocale::message('congratulations', 'referral_credit', [
+            'amount' => app(CurrencyService::class)->format($amount), 'name' => $referredName,
+        ], array_merge($extra, ['type' => 'referral_code']));
     }
     public static function loyaltyPointsEarned(mixed $points, array $extra = []): array
     {
-        return array_merge([
-            'title' => translate('messages.Congratulation'),
-            'description' => translate('You have received').' '.$points.' '.translate('Points as loyalty point'),
-        ], $extra, ['image' => '', 'type' => 'loyalty_point']);
+        return NotificationLocale::message('congratulations', 'loyalty_credit', ['points' => $points], array_merge($extra, ['type' => 'loyalty_point']));
     }
     public static function cashbackCredited(mixed $amount, array $extra = []): array
     {
-        return array_merge([
-            'title' => translate('messages.Congratulations, you have received cashback').': '.$amount,
-            'description' => translate('The cashback amount successfully added to your wallet'),
-        ], $extra, ['image' => '', 'type' => 'cashback']);
+        return NotificationLocale::message('cashback_title', 'cashback_body', ['amount' => $amount], array_merge($extra, ['type' => 'cashback']));
     }
     public static function cashbackCreditedWithAmountPlaceholder(mixed $amount, array $extra = []): array
     {
-        return array_merge([
-            'title' => translate('messages.Congratulations, you have received cashback').': '.$amount,
-            'description' => translate('The cashback amount successfully added to your wallet'),
-        ], $extra, ['image' => '', 'type' => 'cashback']);
+        return self::cashbackCredited($amount, $extra);
     }
     public static function referralCodeUsed(string $firstName, string $lastName): array
     {
-        return self::make(
-            translate('messages.Your referral code is used by').' '.$firstName.' '.$lastName,
-            translate('Be prepare to receive when they complete there first purchase'),
-            ['order_id' => 1, 'type' => 'referral_code'],
-        );
+        return NotificationLocale::message('referral_used_title', 'referral_used_body', ['name' => trim($firstName.' '.$lastName)], ['order_id' => 1, 'type' => 'referral_code']);
     }
     public static function orderReadyOtp($order): array
     {
-        return self::make(
-            translate('messages.Order ready to be delivered'),
-            translate('Your order is ready to be delivered, please share your OTP with deliveryman.').' '
-                .translate('OTP').':'.$order->otp.', '.translate('Order ID').':'.$order->id,
-            ['order_id' => $order?->id ?? '', 'type' => 'otp'],
-        );
+        return NotificationLocale::message('otp_title', 'otp_body', [
+            'otp' => (string) $order->otp, 'order_id' => (string) $order->id,
+        ], ['order_id' => $order->id, 'type' => 'otp'], NotificationLocale::forOrder($order));
     }
     public static function parcelDeliveryChargeRefunded($order, bool $toWallet): array
     {
-        return self::make(
-            translate('Order refunded'),
-            $toWallet
-                ? translate('Your parcel\'s delivery charge has been refunded to your wallet')
-                : translate('Your parcel\'s delivery charge has been marked as refunded'),
-            ['order_id' => $order->id, 'type' => 'order_status', 'order_status' => $order->order_status],
-        );
+        return NotificationLocale::message('refund_title', $toWallet ? 'parcel_refund_wallet' : 'parcel_refund_manual', [],
+            ['order_id' => $order->id, 'type' => 'order_status', 'order_status' => $order->order_status], NotificationLocale::forOrder($order));
     }
     public static function proCustomerSubscription(string $title, string $description, string $type, mixed $dataId): array
     {
@@ -73,27 +52,17 @@ trait CustomerMessages
     }
     public static function fundAddedToWallet(): array
     {
-        return self::make(
-            translate('messages.Fund added'),
-            translate('messages.Fund added to your wallet'),
-            ['type' => 'add_fund', 'order_status' => ''],
-        );
+        return NotificationLocale::message('fund_title', 'fund_body', [], ['type' => 'add_fund', 'order_status' => '']);
     }
     public static function orderRefundApproved($order): array
     {
-        return self::make(
-            translate('Order refunded'),
-            translate('messages.Your refund request has been approved'),
-            ['order_id' => $order->id, 'type' => 'order_status', 'order_status' => $order->order_status],
-        );
+        return NotificationLocale::message('refund_title', 'refund_approved', [],
+            ['order_id' => $order->id, 'type' => 'order_status', 'order_status' => $order->order_status], NotificationLocale::forOrder($order));
     }
     public static function orderRefundRejected($order): array
     {
-        return self::make(
-            translate('Refund canceled'),
-            translate('Your refund request has been rejected'),
-            ['order_id' => $order->id, 'type' => 'order_status', 'order_status' => $order->order_status],
-        );
+        return NotificationLocale::message('refund_rejected_title', 'refund_rejected', [],
+            ['order_id' => $order->id, 'type' => 'order_status', 'order_status' => $order->order_status], NotificationLocale::forOrder($order));
     }
     public static function monthlyOrderReminder(string $title, string $body, mixed $orderId, mixed $dataId): array
     {
@@ -109,34 +78,23 @@ trait CustomerMessages
     }
     public static function offlinePaymentInfoUpdated($order): array
     {
-        return self::make(
-            translate('Payment information'),
-            translate('Updated successfully'),
-            ['order_id' => $order->id, 'type' => 'order_status'],
-        );
+        return NotificationLocale::message('payment_title', 'payment_updated', [],
+            ['order_id' => $order->id, 'type' => 'order_status'], NotificationLocale::forOrder($order));
     }
     public static function posOrderWalletDebited($order): array
     {
-        return self::make(
-            app(CurrencyService::class)->format($order->order_amount).' '.translate('Amount is debited'),
-            app(CurrencyService::class)->format($order->order_amount).' '.translate('Has been debited from your wallet balance for POS order ID').' '.$order->id,
-            ['order_id' => $order->id, 'type' => 'add_fund'],
-        );
+        return NotificationLocale::message('pos_debit_title', 'pos_debit_body', [
+            'amount' => app(CurrencyService::class)->format($order->order_amount), 'order_id' => $order->id,
+        ], ['order_id' => $order->id, 'type' => 'add_fund'], NotificationLocale::forOrder($order));
     }
     public static function offlinePaymentApproved($order, mixed $description): array
     {
-        return self::make(
-            translate('Your offline payment is approved'),
-            $description == false || $description == null ? ' ' : $description,
-            ['order_id' => $order->id, 'type' => 'order_status'],
-        );
+        return NotificationLocale::message('offline_approved_title', null, [],
+            ['order_id' => $order->id, 'type' => 'order_status', 'description' => $description ?: ' '], NotificationLocale::forOrder($order));
     }
     public static function offlinePaymentRejected($order, mixed $description, mixed $note = null): array
     {
-        return self::make(
-            translate('Your offline payment was rejected'),
-            $description ?? $note,
-            ['order_id' => $order->id, 'type' => 'order_status'],
-        );
+        return NotificationLocale::message('offline_rejected_title', null, [],
+            ['order_id' => $order->id, 'type' => 'order_status', 'description' => $description ?? $note], NotificationLocale::forOrder($order));
     }
 }

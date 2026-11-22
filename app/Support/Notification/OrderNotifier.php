@@ -121,7 +121,7 @@ class OrderNotifier
         }
 
         if (NotificationGate::allows('customer', 'customer_order_notification', 'push_notification_status') && $value && $user_fcm) {
-            SendNotification::pushToCustomer($order->user_id, $user_fcm, NotificationMessages::orderStatus($order, $value), isGuest: (bool) $order->is_guest);
+            SendNotification::pushToCustomer($order->user_id, $user_fcm, NotificationMessages::orderStatus($order, $value, locale: NotificationLocale::forOrder($order)), isGuest: (bool) $order->is_guest);
         }
     }
 
