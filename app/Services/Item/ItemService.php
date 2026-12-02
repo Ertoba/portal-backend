@@ -1728,6 +1728,14 @@ class ItemService extends BaseService
 
     public function createForStore(array $data, mixed $store): array
     {
+        // A failure after the initial insert must not leave a partially created item,
+        // its taxonomy rows, or a subscription-limit change committed. Uploads are
+        // external storage operations and are not rolled back by this DB transaction.
+        return DB::transaction(fn (): array => $this->persistNewStoreItem($data, $store));
+    }
+
+    private function persistNewStoreItem(array $data, mixed $store): array
+    {
         if (! $store->item_section) {
             return $this->denied();
         }
