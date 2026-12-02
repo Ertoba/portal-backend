@@ -113,7 +113,7 @@ class ProductResource extends BaseResource
         }
 
         if (! $this->translate) {
-            $data['store_category_id'] = (int) $item->store_category_id;
+            $data['store_category_id'] = (int) $item->store_category_id > 0 ? (int) $item->store_category_id : null;
             $data['store_category_name'] = $item->storeCategory?->name;
         }
 

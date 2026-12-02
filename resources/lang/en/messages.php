@@ -8693,4 +8693,7 @@
   'you_will_lost_the_this' => 'You will lost the this',
   'want_to_activate_this_ Rental' => 'Want to activate this  Rental',
   'updated successfully!' => 'Updated successfully!',
+  'AI service configuration needs administrator attention. Please try again later.' => 'AI service configuration needs administrator attention. Please try again later.',
+  'AI service is temporarily unavailable. Please try again later.' => 'AI service is temporarily unavailable. Please try again later.',
+  'Not found' => 'Not found',
 );

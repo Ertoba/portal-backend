@@ -9830,4 +9830,6 @@ Smartly or Earn. ' => 'მოდით
   'You Must Enter Note Or Reason' => 'You Must Enter Note Or Reason',
   'contact person email ველი სავალდებულოა.' => 'Contact person email ველი სავალდებულოა.',
   'contact person name ველი სავალდებულოა.' => 'Contact person name ველი სავალდებულოა.',
+  'AI service configuration needs administrator attention. Please try again later.' => 'AI-ის პარამეტრებს ადმინისტრატორის შემოწმება სჭირდება. გთხოვთ, მოგვიანებით სცადოთ.',
+  'AI service is temporarily unavailable. Please try again later.' => 'AI დროებით მიუწვდომელია. გთხოვთ, მოგვიანებით სცადოთ.',
 );

@@ -5,18 +5,34 @@ on:
     branches: [main]
     paths:
       - "app/Services/Item/ItemService.php"
+      - "app/Http/Requests/Vendor/Item/**"
+      - "app/Http/Resources/Common/Item/ProductResource.php"
+      - "Modules/AI/app/Core/Engines/OpenAIEngine.php"
+      - "Modules/AI/app/Exceptions/**"
+      - "Modules/AI/app/Http/Controllers/Api/ProductAutoFillController.php"
+      - "resources/lang/en/messages.php"
+      - "resources/lang/ka/messages.php"
       - "Modules/TaxModule/Services/**"
       - "tests/Unit/TaxLookupServicesTest.php"
       - "tests/Feature/VendorItemCreationTransactionTest.php"
+      - "tests/Feature/VendorAiProviderSafetyTest.php"
       - "composer.json"
       - "composer.lock"
       - ".github/workflows/vendor-item-tax-integrity.yml"
   pull_request:
     paths:
       - "app/Services/Item/ItemService.php"
+      - "app/Http/Requests/Vendor/Item/**"
+      - "app/Http/Resources/Common/Item/ProductResource.php"
+      - "Modules/AI/app/Core/Engines/OpenAIEngine.php"
+      - "Modules/AI/app/Exceptions/**"
+      - "Modules/AI/app/Http/Controllers/Api/ProductAutoFillController.php"
+      - "resources/lang/en/messages.php"
+      - "resources/lang/ka/messages.php"
       - "Modules/TaxModule/Services/**"
       - "tests/Unit/TaxLookupServicesTest.php"
       - "tests/Feature/VendorItemCreationTransactionTest.php"
+      - "tests/Feature/VendorAiProviderSafetyTest.php"
       - "composer.json"
       - "composer.lock"
       - ".github/workflows/vendor-item-tax-integrity.yml"
@@ -42,13 +58,22 @@ jobs:
       - name: Lint changed source and regression fixtures
         run: |
           php -l app/Services/Item/ItemService.php
+          php -l app/Http/Requests/Vendor/Item/ItemFormRequest.php
+          php -l app/Http/Requests/Vendor/Item/ItemStockUpdateRequest.php
+          php -l app/Http/Resources/Common/Item/ProductResource.php
+          php -l Modules/AI/app/Core/Engines/OpenAIEngine.php
+          php -l Modules/AI/app/Exceptions/AiProviderUnavailable.php
+          php -l Modules/AI/app/Http/Controllers/Api/ProductAutoFillController.php
+          php -l resources/lang/en/messages.php
+          php -l resources/lang/ka/messages.php
           php -l Modules/TaxModule/Services/SystemTaxSetupService.php
           php -l Modules/TaxModule/Services/TaxService.php
           php -l tests/Unit/TaxLookupServicesTest.php
           php -l tests/Feature/VendorItemCreationTransactionTest.php
-      - name: Verify official tax contracts, test isolation and atomic item creation
+          php -l tests/Feature/VendorAiProviderSafetyTest.php
+      - name: Verify tax, atomic item creation, category and stock input, and isolated AI failures
         env:
           APP_ENV: testing
           DB_CONNECTION: sqlite
           DB_DATABASE: ":memory:"
-        run: vendor/bin/phpunit --no-coverage tests/Unit/OffersRouteResolutionTest.php tests/Unit/TaxLookupServicesTest.php tests/Feature/VendorItemCreationTransactionTest.php
+        run: vendor/bin/phpunit --no-coverage tests/Unit/OffersRouteResolutionTest.php tests/Unit/TaxLookupServicesTest.php tests/Feature/VendorItemCreationTransactionTest.php tests/Feature/VendorAiProviderSafetyTest.php

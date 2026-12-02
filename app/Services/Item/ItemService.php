@@ -1866,7 +1866,9 @@ class ItemService extends BaseService
         $item->maximum_cart_quantity = $data['maximum_cart_quantity'] ?? null;
         $item->attributes = $data['attribute_id'] ?? json_encode([]);
         $item->add_ons = isset($data['addon_ids']) ? json_encode(explode(',', $data['addon_ids'])) : json_encode([]);
-        $item->stock = $data['current_stock'] ?? 0;
+        // Editing metadata without a stock field must not silently empty the
+        // warehouse. An explicit validated zero still deliberately sets zero.
+        $item->stock = $data['current_stock'] ?? $item->stock;
         $item->veg = $data['veg'] ?? 0;
         $item->unit_id = $data['unit'] ?? null;
         $item->organic = $data['organic'] ?? 0;

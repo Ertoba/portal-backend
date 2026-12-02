@@ -10,7 +10,7 @@ class ItemStockUpdateRequest extends BaseRequest
     {
         return [
             'product_id' => 'required',
-            'current_stock' => 'required',
+            'current_stock' => 'required|integer|min:0',
         ];
     }
 

@@ -11,11 +11,32 @@ use Modules\AI\app\Services\Products\Action\ProductAutoFillService;
 use Modules\AI\app\Services\Products\Response\ProductResponse;
 use Illuminate\Support\Facades\Validator;
 use Modules\AI\app\Traits\ConversationTrait;
+use App\Traits\Api\ApiRequestContextTrait;
+use Illuminate\Auth\Access\AuthorizationException;
 
 class ProductAutoFillController extends Controller
 {
 
     use ConversationTrait;
+    use ApiRequestContextTrait;
+
+    private function applyVendorContext(Request $request): void
+    {
+        // vendor.api resolves both owner and employee tokens to the vendor's
+        // own store. Client IDs (including legacy vendor IDs) are not authority
+        // for tenant selection, prompt resources or AI usage counters.
+        $store = $this->vendorStore($request);
+        if (! $store?->id || ! $store?->module?->module_type || ! $store?->module_id) {
+            throw new AuthorizationException('The store context is unavailable.');
+        }
+        foreach ([
+            'store_id' => (int) $store->id,
+            'module_id' => (int) $store->module_id,
+            'module_type' => $store->module->module_type,
+        ] as $key => $value) {
+            $request[$key] = $value;
+        }
+    }
     public function __construct(
         private  ProductAutoFillService $productAutoFillService,
         private ProductResponse $productResponse,
@@ -40,6 +61,7 @@ class ProductAutoFillController extends Controller
 
     public function getTitleAndDescription(Request $request)
     {
+        $this->applyVendorContext($request);
         $validator = Validator::make($request->all(), [
             'name' => 'required',
             'langCode' => 'required',
@@ -113,6 +135,7 @@ class ProductAutoFillController extends Controller
 
     public function getOtherData(Request $request)
     {
+        $this->applyVendorContext($request);
         $validator = Validator::make($request->all(), [
             'name' => 'required',
             'description' => 'required',
@@ -187,6 +210,7 @@ class ProductAutoFillController extends Controller
 
     public function getVariationData(Request $request)
     {
+        $this->applyVendorContext($request);
         $validator = Validator::make($request->all(), [
             'name' => 'required',
             'description' => 'required',
@@ -280,6 +304,7 @@ class ProductAutoFillController extends Controller
 
     public function analyzeImageAutoFill(Request $request)
     {
+        $this->applyVendorContext($request);
         $validator = Validator::make($request->all(), [
             'image' => 'required|image|mimes:jpeg,png,jpg,gif|max:1024',
         ], [
@@ -307,16 +332,17 @@ class ProductAutoFillController extends Controller
 
         // this is for the local development purpose end
 
-        $title = $this->productAutoFillService->imageAnalysisAutoFill(
-            imageUrl: $imageUrl,
-        );
-
-        Helpers::check_and_delete(dir: 'product/ai_product_image/', old_image: $imageName);
+        try {
+            $title = $this->productAutoFillService->imageAnalysisAutoFill(imageUrl: $imageUrl);
+        } finally {
+            Helpers::check_and_delete(dir: 'product/ai_product_image/', old_image: $imageName);
+        }
         return response()->json(['title' => $title]);
     }
 
     public function generateTitleSuggestions(Request $request)
     {
+        $this->applyVendorContext($request);
         $validator = Validator::make($request->all(), [
             'keywords' => 'required|string|max:255',
         ]);

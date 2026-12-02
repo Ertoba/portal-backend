@@ -9,6 +9,16 @@ use Illuminate\Validation\Rule;
 
 abstract class ItemFormRequest extends BaseRequest
 {
+    protected function prepareForValidation(): void
+    {
+        // Older product-list resources serialized an unassigned category as 0.
+        // It means "none", not a real category ID; positive IDs still go through
+        // the tenant-scoped exists rule below.
+        if (in_array($this->input('store_category_id'), [0, '0'], true)) {
+            $this->merge(['store_category_id' => null]);
+        }
+    }
+
     public function rules(): array
     {
         $storeId = (int) ($this->vendorStore()?->id ?? 0);
@@ -21,6 +31,7 @@ abstract class ItemFormRequest extends BaseRequest
             ],
             'price' => 'required|numeric|between:'.Helpers::getDecimalPlaces().',999999999999.999',
             'discount' => 'nullable|numeric|min:0',
+            'current_stock' => 'sometimes|integer|min:0',
             'video_upload_type' => 'nullable|in:file,link',
             'video' => $this->videoRule('nullable', Helpers::productVideoMaxUploadSizeMb() * 1024),
             'video_link' => ['nullable', $this->videoLinkRule()],

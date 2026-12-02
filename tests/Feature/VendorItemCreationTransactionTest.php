@@ -3,12 +3,15 @@
 namespace Tests\Feature;
 
 use App\Models\Item;
+use App\Http\Requests\Vendor\Item\ItemUpdateRequest;
 use App\Services\Item\ItemService;
+use App\Services\Store\StoreCategoryService;
 use App\Services\System\BusinessSettingService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Fluent;
 use Mockery;
 use RuntimeException;
@@ -17,6 +20,7 @@ use Tests\TestCase;
 final class VendorItemCreationTransactionTest extends TestCase
 {
     private bool $approvalRequired = false;
+    private bool $categoryRequired = false;
     private array $previousEnvironment = [];
 
     public function createApplication()
@@ -60,10 +64,14 @@ final class VendorItemCreationTransactionTest extends TestCase
                 'local_storage' => 1,
                 'product_approval' => $this->approvalRequired ? 1 : 0,
                 'product_approval_datas' => json_encode(['Add_new_product' => 1]),
+                'store_category_status' => 1,
                 default => null,
             };
         });
         $this->app->instance(BusinessSettingService::class, $settings);
+        $categories = Mockery::mock(StoreCategoryService::class);
+        $categories->shouldReceive('existsForResolvedStore')->with(1)->andReturnUsing(fn () => $this->categoryRequired);
+        $this->app->instance(StoreCategoryService::class, $categories);
     }
 
     protected function tearDown(): void
@@ -167,6 +175,77 @@ final class VendorItemCreationTransactionTest extends TestCase
         $this->assertSame(0, DB::transactionLevel());
     }
 
+    public function test_metadata_edit_without_current_stock_preserves_inventory(): void
+    {
+        $store = $this->store();
+        $service = $this->serviceWithoutTaxSetup();
+        $service->createForStore($this->payload() + ['current_stock' => 5], $store);
+        $id = DB::table('items')->value('id');
+
+        $result = $service->updateForStore($this->payload() + ['id' => $id], $store);
+
+        $this->assertSame(200, $result['status_code']);
+        $this->assertSame(5, (int) DB::table('items')->where('id', $id)->value('stock'));
+    }
+
+    public function test_explicit_zero_and_restock_are_still_applied(): void
+    {
+        $store = $this->store();
+        $service = $this->serviceWithoutTaxSetup();
+        $service->createForStore($this->payload() + ['current_stock' => 5], $store);
+        $id = DB::table('items')->value('id');
+
+        foreach ([0, 7] as $quantity) {
+            $result = $service->updateForStore($this->payload() + ['id' => $id, 'current_stock' => $quantity], $store);
+            $this->assertSame(200, $result['status_code']);
+            $this->assertSame($quantity, (int) DB::table('items')->where('id', $id)->value('stock'));
+        }
+    }
+
+    public function test_legacy_zero_category_becomes_null_but_real_ids_remain_tenant_scoped(): void
+    {
+        DB::table('store_categories')->insert([['id' => 11, 'store_id' => 1], ['id' => 12, 'store_id' => 2]]);
+        $zero = $this->inputRequest(['store_category_id' => '0']);
+        $this->assertNull($zero->input('store_category_id'));
+        $this->assertFalse($this->inputValidator($zero)->fails());
+
+        $this->categoryRequired = true;
+        $this->assertTrue($this->inputValidator($this->inputRequest(['store_category_id' => 0]))->fails());
+        $this->assertFalse($this->inputValidator($this->inputRequest(['store_category_id' => 11]))->fails());
+        $this->assertTrue($this->inputValidator($this->inputRequest(['store_category_id' => 12]))->fails());
+        $this->assertTrue($this->inputValidator($this->inputRequest(['store_category_id' => 999]))->fails());
+    }
+
+    public function test_stock_field_is_optional_on_metadata_edit_but_validates_any_supplied_quantity(): void
+    {
+        $this->assertFalse($this->inputValidator($this->inputRequest([]))->fails());
+        foreach ([0, '0', 7, '7'] as $valid) {
+            $this->assertFalse($this->inputValidator($this->inputRequest(['current_stock' => $valid]))->fails());
+        }
+        foreach ([-1, 'bad', 1.5, null] as $invalid) {
+            $this->assertTrue($this->inputValidator($this->inputRequest(['current_stock' => $invalid]))->fails());
+        }
+    }
+
+    private function inputRequest(array $input): ItemUpdateRequest
+    {
+        $request = new class extends ItemUpdateRequest
+        {
+            public function normalize(): void { parent::prepareForValidation(); }
+            public function vendorStore(): mixed { return new Fluent(['id' => 1]); }
+        };
+        $request->initialize([], $input);
+        $request->setMethod('POST');
+        $request->normalize();
+
+        return $request;
+    }
+
+    private function inputValidator(ItemUpdateRequest $request): \Illuminate\Contracts\Validation\Validator
+    {
+        return Validator::make($request->all(), array_intersect_key($request->rules(), array_flip(['store_category_id', 'current_stock'])));
+    }
+
     private function serviceWithoutTaxSetup(): ItemService
     {
         return new class extends ItemService
@@ -228,6 +307,10 @@ final class VendorItemCreationTransactionTest extends TestCase
             $table->unsignedBigInteger('parent_id')->default(0);
         });
         DB::table('categories')->insert(['id' => 1]);
+        Schema::create('store_categories', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('store_id');
+        });
 
         foreach (['items', 'temp_products'] as $name) {
             Schema::create($name, function (Blueprint $table): void {
@@ -251,7 +334,7 @@ final class VendorItemCreationTransactionTest extends TestCase
                 $table->timestamps();
             });
         }
-        foreach (['item_tag' => 'tag_id', 'item_nutrition' => 'nutrition_id', 'allergy_item' => 'allergy_id'] as $name => $column) {
+        foreach (['item_tag' => 'tag_id', 'item_nutrition' => 'nutrition_id', 'allergy_item' => 'allergy_id', 'item_generic_names' => 'generic_name_id'] as $name => $column) {
             Schema::create($name, function (Blueprint $table) use ($column): void {
                 $table->id();
                 $table->unsignedBigInteger('item_id');
