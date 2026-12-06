@@ -10,6 +10,7 @@ use App\Support\Notification\SendNotification;
 use App\Support\Notification\NotificationMessages;
 use App\Services\System\BusinessSettingService;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\DB;
 
 trait OrderRefundTrait
 {
@@ -33,7 +34,10 @@ trait OrderRefundTrait
             $adminWallet->digital_received = $adminWallet->digital_received - $order->partially_paid_amount;
             $adminWallet->save();
             if (app(BusinessSettingService::class)->value('wallet_add_refund', false) == 1 && $order->is_guest == 0) {
-                $this->recordWalletTransaction($order->user_id, $order->partially_paid_amount, 'order_refund', $order->id);
+                $credited = $this->recordWalletTransaction($order->user_id, $order->partially_paid_amount, 'order_refund', $order->id);
+                if (!$credited && DB::transactionLevel() > 0) {
+                    throw new \RuntimeException('Partial payment wallet refund could not be committed.');
+                }
             }
         }
 

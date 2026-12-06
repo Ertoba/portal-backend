@@ -8696,4 +8696,5 @@
   'AI service configuration needs administrator attention. Please try again later.' => 'AI service configuration needs administrator attention. Please try again later.',
   'AI service is temporarily unavailable. Please try again later.' => 'AI service is temporarily unavailable. Please try again later.',
   'Not found' => 'Not found',
+  'order_placed_successfully' => 'Order placed successfully',
 );

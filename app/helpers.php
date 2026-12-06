@@ -718,7 +718,14 @@ if (! function_exists('collect_cash_success')) {
 
 if (! function_exists('order_place')) {
     function order_place($data) {
-        $order = Order::find($data->attribute_id);
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($data) {
+        $order = Order::withoutGlobalScopes()->whereKey($data->attribute_id)->lockForUpdate()->first();
+        if (!$order || $order->order_status === 'canceled') {
+            return false;
+        }
+        if ($order->payment_status === 'paid') {
+            return true;
+        }
         $order->order_status='confirmed';
         if($order->payment_method != 'partial_payment'){
             $order->payment_method=$data->payment_method;
@@ -753,7 +760,8 @@ if (! function_exists('order_place')) {
         } catch (\Exception $e) {
             info($e);
         }
-
+        return true;
+        }, 1);
     }
 
 }
@@ -809,13 +817,21 @@ if (! function_exists('trip_payment_fail')) {
 
 if (! function_exists('order_failed')) {
     function order_failed($data) {
-        $order = Order::find($data->attribute_id);
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($data) {
+        $order = Order::withoutGlobalScopes()->whereKey($data->attribute_id)->lockForUpdate()->first();
+        if (!$order || $order->payment_status === 'paid' || !in_array($order->order_status, ['pending', 'failed'], true)) {
+            return;
+        }
+        if (isset($data->id) && \App\Models\PaymentRequest::query()->whereKey($data->id)->where('is_paid', 1)->exists()) {
+            return;
+        }
         $order->order_status='failed';
         if($order->payment_method != 'partial_payment'){
             $order->payment_method=$data->payment_method;
         }
         $order->failed=now();
         $order->save();
+        }, 1);
     }
 }
 

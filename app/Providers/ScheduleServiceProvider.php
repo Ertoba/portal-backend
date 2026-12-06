@@ -20,6 +20,12 @@ class ScheduleServiceProvider extends ServiceProvider
         $this->app->booted(function () {
             $schedule = $this->app->make(Schedule::class);
 
+            $schedule->command('checkout:expire-reservations')
+                ->everyMinute()
+                ->runInBackground()
+                ->withoutOverlapping(15)
+                ->appendOutputTo(storage_path('logs/schedule.log'));
+
             $schedule->command('dm:disbursement')
                 ->everyMinute()
                 ->when(fn () => $this->disbursementShouldFire('dm'))

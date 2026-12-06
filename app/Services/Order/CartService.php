@@ -121,7 +121,7 @@ class CartService extends BaseService
             Cart::where(['user_id' => $userId, 'is_guest' => 0])->delete();
         }
 
-        Cart::where('user_id', $guestId)->update(['user_id' => $userId, 'is_guest' => 0]);
+        Cart::where('user_id', $guestId)->where('is_guest', 1)->update(['user_id' => $userId, 'is_guest' => 0]);
 
         if (! addon_published_status('Rental')) {
             return;
@@ -135,8 +135,8 @@ class CartService extends BaseService
             RentalCartUserData::where(['user_id' => $userId, 'is_guest' => 0])->delete();
         }
 
-        RentalCart::where('user_id', $guestId)->update(['user_id' => $userId, 'is_guest' => 0]);
-        RentalCartUserData::where('user_id', $guestId)->update(['user_id' => $userId, 'is_guest' => 0]);
+        RentalCart::where('user_id', $guestId)->where('is_guest', 1)->update(['user_id' => $userId, 'is_guest' => 0]);
+        RentalCartUserData::where('user_id', $guestId)->where('is_guest', 1)->update(['user_id' => $userId, 'is_guest' => 0]);
     }
 
     public function clear(array $filters): bool
@@ -235,13 +235,14 @@ class CartService extends BaseService
         return $item?->store_id ?? $item?->store?->id;
     }
 
-    public function getCheckoutList(mixed $userId, mixed $isGuest, mixed $storeId, mixed $moduleId, mixed $cartId = null): mixed
+    public function getCheckoutList(mixed $userId, mixed $isGuest, mixed $storeId, mixed $moduleId, mixed $cartId = null, bool $lockForCheckout = false): mixed
     {
         return Cart::where('user_id', $userId)
             ->where('is_guest', $isGuest)
             ->where('store_id', $storeId)
             ->where('module_id', $moduleId)
             ->when($cartId, fn ($query) => $query->where('id', $cartId))
+            ->when($lockForCheckout, fn ($query) => $query->orderBy('id')->lockForUpdate())
             ->get()
             ->map(function ($cart) {
                 $cart->add_on_ids = is_array($cart->add_on_ids) ? $cart->add_on_ids : json_decode($cart->add_on_ids, true);
@@ -264,7 +265,7 @@ class CartService extends BaseService
 
     public function claimGuestRows(mixed $guestId, mixed $userId): void
     {
-        Cart::where('user_id', $guestId)->update(['user_id' => $userId, 'is_guest' => 0]);
+        Cart::where('user_id', $guestId)->where('is_guest', 1)->update(['user_id' => $userId, 'is_guest' => 0]);
     }
 
     private function getList(array $filters = []): Collection

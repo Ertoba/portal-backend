@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Http\Controllers\Api\V1\CheckoutPaymentRecoveryController;
+use App\Http\Controllers\Api\V1\CheckoutPaymentIntentController;
 use App\Http\Middleware\CheckoutOrderLifecycleMiddleware;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Route;
@@ -30,6 +31,10 @@ class CheckoutPaymentRecoveryServiceProvider extends ServiceProvider
                 Route::post('{order}/prepare-retry', [CheckoutPaymentRecoveryController::class, 'prepareRetry'])
                     ->whereNumber('order');
                 Route::post('{order}/switch-to-cod', [CheckoutPaymentRecoveryController::class, 'switchToCod'])
+                    ->whereNumber('order');
+                Route::post('{order}/intent', [CheckoutPaymentIntentController::class, 'store'])
+                    ->whereNumber('order');
+                Route::post('{order}/cancel', [CheckoutPaymentRecoveryController::class, 'cancel'])
                     ->whereNumber('order');
             });
     }

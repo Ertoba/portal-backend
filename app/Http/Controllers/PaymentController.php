@@ -12,6 +12,11 @@ use App\Services\Payment\PaymentLinkService;
 use App\Traits\Payment\PaymentTrait;
 use App\Library\Receiver;
 use App\Library\Payment as PaymentInfo;
+use App\Models\PaymentRequest;
+use App\Services\CheckoutReservationService;
+use App\Support\Payment\KeepzWebUrls;
+use App\Support\Payment\KeepzAttemptState;
+use Illuminate\Support\Facades\DB;
 
 class PaymentController extends Controller
 {
@@ -41,6 +46,42 @@ class PaymentController extends Controller
         return $extendedControllerClass;
     }
     public function payment(Request $request)
+    {
+        if ($request->input('payment_method') !== 'keepz') {
+            return $this->buildPayment($request);
+        }
+        // Keep the shipped mobile wire format, but serialize it against the
+        // same order cancellation/expiry gate as the new authenticated web API.
+        return DB::transaction(function () use ($request) {
+            $order = Order::withoutGlobalScopes()->where('id', $request->input('order_id'))
+                ->where('user_id', $request->input('customer_id'))->lockForUpdate()->first();
+            if (!$order || !app(CheckoutReservationService::class)->allowsPaymentCreation($order)) {
+                return response()->json(['state' => $order?->payment_status === 'paid' ? 'paid' : 'blocked', 'message' => 'This order cannot start another payment.'], 409);
+            }
+            $callback = $request->input('callback');
+            if ($callback !== null && KeepzWebUrls::legacyReturnUrl($callback, (int) $order->id) === null) {
+                return response()->json(['message' => 'Invalid payment return address.'], 422);
+            }
+            app(CheckoutReservationService::class)->register($order);
+            $attempts = PaymentRequest::query()->whereIn('attribute', ['order','order_place'])
+                ->where('attribute_id', $order->id)->lockForUpdate()->get();
+            foreach ($attempts as $attempt) {
+                if (KeepzAttemptState::reviewRequired($attempt)) return response()->json(['state' => 'review'], 409);
+                if ((bool) $attempt->is_paid) return response()->json(['state' => 'paid'], 409);
+                if ($attempt->payment_method !== 'keepz') return response()->json(['state' => 'unknown'], 409);
+            }
+            $active = $attempts->filter(fn ($attempt) => !KeepzAttemptState::closedForReplacement($attempt));
+            if ($active->count() > 1) return response()->json(['state' => 'unknown'], 409);
+            if ($existing = $active->first()) {
+                return redirect(url('payment/keepz/pay/?payment_id='.$existing->id));
+            }
+            // Do not inherit an arbitrary callback left in a previous session.
+            session()->forget('callback');
+            return $this->buildPayment($request);
+        }, 1);
+    }
+
+    private function buildPayment(Request $request)
     {
         if ($request->has('callback')) {
             Order::where(['id' => $request->order_id])->update(['callback' => $request['callback']]);
@@ -110,6 +151,9 @@ class PaymentController extends Controller
             'business_name' => Helpers::get_business_settings('business_name', false),
             'business_logo' => \App\CentralLogics\Helpers::get_full_url('business',$store_logo?->value,$store_logo?->storage[0]?->value ?? 'public' )
         ];
+        if ($request->payment_method === 'keepz') {
+            $additional_data['keepz_intent_prepared_at'] = now()->toIso8601String();
+        }
 
         $payment_info = new PaymentInfo(
             success_hook: 'order_place',

@@ -149,6 +149,17 @@ class OrderController extends BaseApiController
             return $this->errorResponse(config('response.forbidden_403'), translate('messages.You can not cancel after confirm'), 'order');
         }
 
+        if (in_array($order->payment_method, ['digital_payment', 'keepz', 'partial_payment'], true)
+            && \App\Models\PaymentRequest::query()->whereIn('attribute', ['order', 'order_place'])
+                ->where('attribute_id', $order->id)->where('payment_method', 'keepz')->exists()
+            && $order->order_status !== 'canceled') {
+            $resolution = app(\App\Services\CheckoutReservationService::class)->cancel($order, $payload);
+            if (($resolution['state'] ?? null) !== 'canceled') {
+                return $this->errorResponse(config('response.already_exists_409'), translate('messages.Payment status could not be verified. Please try again.'), 'payment_status_unavailable');
+            }
+            return $this->responseFormatter(['message' => translate('messages.Order cancelled successfully')] + config('response.default_200'));
+        }
+
         $this->orderService->cancel($order, $payload);
 
         return $this->responseFormatter(

@@ -1,0 +1,133 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Http\Controllers\Api\V1\CheckoutPaymentIntentController;
+use App\Http\Controllers\KeepzPaymentController;
+use App\Models\Order;
+use App\Models\PaymentRequest;
+use App\Services\CheckoutReservationService;
+use App\Services\System\BusinessSettingService;
+use App\Support\Payment\WebCheckoutAccess;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Mockery;
+use Tests\TestCase;
+
+final class CheckoutWebIntentTest extends TestCase
+{
+    private const ATTEMPT = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertSame('sqlite', DB::connection()->getDriverName());
+        $this->assertSame(':memory:', config('database.connections.sqlite.database'));
+        config(['app.key' => 'base64:'.base64_encode(str_repeat('w', 32)),
+            'checkout_payments.web_origin' => 'https://mili.ge',
+            'checkout_payments.keepz_checkout_hosts' => ['app.keepz.me']]);
+        $this->app->forgetInstance('encrypter');
+        Schema::create('orders', function (Blueprint $t): void {
+            $t->id(); $t->unsignedBigInteger('user_id')->default(7); $t->boolean('is_guest')->default(true);
+            $t->string('payment_status')->default('unpaid'); $t->string('payment_method')->default('digital_payment');
+            $t->string('order_status')->default('failed'); $t->decimal('order_amount', 12, 2)->default(100);
+            $t->decimal('partially_paid_amount', 12, 2)->default(0); $t->dateTime('canceled')->nullable(); $t->timestamps();
+        });
+        Schema::create('payment_requests', function (Blueprint $t): void {
+            $t->uuid('id')->primary(); $t->string('attribute')->default('order'); $t->unsignedBigInteger('attribute_id')->default(1);
+            $t->string('payment_method')->default('keepz'); $t->boolean('is_paid')->default(false);
+            $t->decimal('payment_amount', 12, 2)->default(100); $t->string('currency_code')->default('GEL');
+            foreach (['success_hook', 'failure_hook', 'payer_id', 'receiver_id', 'payment_platform'] as $field) $t->string($field)->nullable();
+            foreach (['additional_data', 'payer_information', 'receiver_information', 'external_redirect_link'] as $field) $t->text($field)->nullable();
+            $t->timestamps();
+        });
+        DB::table('orders')->insert(['id' => 1]);
+        $reservations = Mockery::mock(CheckoutReservationService::class);
+        $reservations->shouldReceive('allowsPaymentCreation')->zeroOrMoreTimes()->andReturnTrue();
+        $reservations->shouldReceive('register')->zeroOrMoreTimes()->andReturnNull();
+        $this->app->instance(CheckoutReservationService::class, $reservations);
+        $settings = Mockery::mock(BusinessSettingService::class);
+        $settings->shouldReceive('value')->with('currency', false, [])->andReturn('GEL');
+        $settings->shouldReceive('value')->with('business_name', false, [])->andReturn('MILI fixture');
+        $this->app->instance(BusinessSettingService::class, $settings);
+    }
+
+    protected function tearDown(): void
+    {
+        Schema::dropIfExists('payment_requests'); Schema::dropIfExists('orders');
+        parent::tearDown();
+    }
+
+    private function request(bool $proof = true, array $input = []): Request
+    {
+        $request = Request::create('https://mili.ge/api/v1/customer/order-payment/1/intent', 'POST',
+            $input + ['guest_id' => 7, 'amount' => 0.01]);
+        $request->headers->set('X-Mili-Checkout-Client', 'web');
+        if ($proof) {
+            $response = WebCheckoutAccess::attach($request, Order::withoutGlobalScopes()->findOrFail(1), response()->json([]));
+            $cookie = $response->headers->getCookies()[0];
+            $request->cookies->set($cookie->getName(), $cookie->getValue());
+        }
+        return $request;
+    }
+
+    private function provider(?callable $callback = null): void
+    {
+        $controller = Mockery::mock(KeepzPaymentController::class);
+        if ($callback) $controller->shouldReceive('mobileIntentById')->once()->andReturnUsing($callback);
+        else $controller->shouldNotReceive('mobileIntentById');
+        $this->app->instance(KeepzPaymentController::class, $controller);
+    }
+
+    public function test_numeric_guest_id_cannot_start_a_web_intent(): void
+    {
+        $this->provider();
+        $response = app(CheckoutPaymentIntentController::class)->store($this->request(false), 1);
+        $this->assertSame(404, $response->getStatusCode());
+        $this->assertSame(0, DB::table('payment_requests')->count());
+    }
+
+    public function test_new_intent_commits_server_amount_before_provider_io_and_rejects_nested_return(): void
+    {
+        $this->provider(function ($id) {
+            $this->assertSame(0, DB::transactionLevel());
+            $payment = PaymentRequest::findOrFail($id);
+            $this->assertSame(100.0, (float) $payment->payment_amount);
+            $this->assertNotEmpty(json_decode($payment->additional_data, true)['keepz_intent_prepared_at']);
+            return response()->json(['url' => 'https://app.keepz.me/fixture']);
+        });
+        $response = app(CheckoutPaymentIntentController::class)->store($this->request(), 1);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(100.0, (float) $response->getData(true)['amount']);
+        $this->assertSame(1, DB::table('payment_requests')->count());
+        $response = app(CheckoutPaymentIntentController::class)->store($this->request(true,
+            ['return_url' => 'https://mili.ge/checkout?keepz_order=1&next=https://evil.test']), 1);
+        $this->assertSame(422, $response->getStatusCode());
+    }
+
+    public function test_absent_unknown_attempt_is_reused_not_replaced_even_when_failure_marked(): void
+    {
+        DB::table('payment_requests')->insert(['id' => self::ATTEMPT, 'additional_data' => json_encode([
+            'keepz_failure_handled' => 'marker', 'keepz_failure_status' => 'provider_order_absent', 'keepz_creation_unknown' => true])]);
+        $this->provider(function ($id) {
+            $this->assertSame(self::ATTEMPT, $id);
+            return response()->json(['state' => 'unknown'], 409);
+        });
+        $response = app(CheckoutPaymentIntentController::class)->store($this->request(), 1);
+        $this->assertSame(409, $response->getStatusCode());
+        $this->assertSame(1, DB::table('payment_requests')->count());
+        $this->assertSame(self::ATTEMPT, DB::table('payment_requests')->value('id'));
+    }
+
+    public function test_review_receipt_never_looks_paid_or_starts_another_intent(): void
+    {
+        DB::table('payment_requests')->insert(['id' => self::ATTEMPT, 'is_paid' => true,
+            'additional_data' => json_encode(['keepz_settlement_review_required' => 'paid_after_release'])]);
+        $this->provider();
+        $response = app(CheckoutPaymentIntentController::class)->store($this->request(), 1);
+        $this->assertSame(409, $response->getStatusCode());
+        $this->assertSame('review', $response->getData(true)['state']);
+    }
+}

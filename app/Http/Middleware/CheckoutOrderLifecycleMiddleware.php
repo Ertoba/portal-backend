@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Models\Order;
 use App\Services\CheckoutPaymentRecoveryService;
+use App\Support\Payment\WebCheckoutAccess;
 use Closure;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
@@ -24,22 +25,49 @@ class CheckoutOrderLifecycleMiddleware
 
         $reservation = $this->reserveIdempotencyKey($request);
         if ($reservation instanceof Response) {
-            return $reservation;
+            return $this->attachWebProof($request, $reservation);
         }
-
-        $response = $next($request);
-
-        if ($this->isEmptyCartResponse($response)) {
-            $recovered = app(CheckoutPaymentRecoveryService::class)
-                ->recoverFromEmptyCart($request);
-            if ($recovered instanceof JsonResponse) {
-                $response = $recovered;
+        $run = function () use ($request, $next, $reservation): Response {
+            if ($reservation && !empty($reservation['owned'])) {
+                // Order, stock and the request-key association commit together.
+                // A second request taking over an old pending key must recheck
+                // under its row lock rather than creating a duplicate order.
+                $locked = DB::table('checkout_idempotencies')->where('id', $reservation['id'])->lockForUpdate()->first();
+                if ($locked?->order_id) {
+                    $order = Order::withoutGlobalScopes()->find($locked->order_id);
+                    if ($order) {
+                        return $this->replayOrderResponse($order);
+                    }
+                    return response()->json(['errors' => [['code' => 'checkout_in_progress',
+                        'message' => 'The previous checkout requires verification.']]], 409);
+                }
             }
+            $response = $next($request);
+            if ($this->isEmptyCartResponse($response)) {
+                $recovered = app(CheckoutPaymentRecoveryService::class)->recoverFromEmptyCart($request);
+                if ($recovered instanceof JsonResponse) {
+                    $response = $recovered;
+                }
+            }
+            $this->completeIdempotencyReservation($reservation, $response);
+            return $response;
+        };
+        // No automatic transaction retry around order-placement side effects.
+        $entryLevel = DB::transactionLevel();
+        try {
+            $response = $reservation ? DB::transaction($run, 1) : $run();
+        } catch (QueryException $exception) {
+            if ((string) ($exception->errorInfo[0] ?? $exception->getCode()) !== '40001'
+                && !in_array((int) ($exception->errorInfo[1] ?? 0), [1205, 1213], true)) {
+                throw $exception;
+            }
+            if (DB::transactionLevel() > $entryLevel) DB::rollBack($entryLevel);
+            // InnoDB may abort a whole transaction on a deadlock. Do not retry
+            // placement effects or expose SQL; the same key remains disputed.
+            return response()->json(['errors' => [['code' => 'checkout_in_progress',
+                'message' => 'Checkout is being reconciled. Please check your orders before retrying.']]], 409);
         }
-
-        $this->completeIdempotencyReservation($reservation, $response);
-
-        return $response;
+        return $this->attachWebProof($request, $response);
     }
 
     private function reserveIdempotencyKey(Request $request): array|Response|null
@@ -126,44 +154,51 @@ class CheckoutOrderLifecycleMiddleware
         int $isGuest,
         string $fingerprint
     ): array|Response {
-        if ((string) $existing->user_id !== $userId
-            || (int) $existing->is_guest !== $isGuest
-            || (string) $existing->request_fingerprint !== $fingerprint) {
-            return response()->json([
-                'errors' => [[
-                    'code' => 'idempotency_key_reused',
-                    'message' => 'This checkout key was already used for a different request.',
-                ]],
-            ], 409);
-        }
-
-        if ($existing->order_id) {
-            $order = Order::withoutGlobalScopes()->find($existing->order_id);
-            if ($order) {
-                return $this->replayOrderResponse($order);
+        // The initial read may predate a different request's commit. Never
+        // reclaim a stale snapshot or erase an association without rereading
+        // the unique key under its lock.
+        return DB::transaction(function () use ($existing, $key, $userId, $isGuest, $fingerprint): array|Response {
+            $existing = DB::table('checkout_idempotencies')->where('id', $existing->id)->lockForUpdate()->first();
+            if (!$existing) {
+                return response()->json(['errors' => [['code' => 'checkout_in_progress',
+                    'message' => 'Please retry this checkout request shortly.']]], 409);
             }
-        }
+            if ((string) $existing->user_id !== $userId
+                || (int) $existing->is_guest !== $isGuest
+                || (string) $existing->request_fingerprint !== $fingerprint) {
+                return response()->json([
+                    'errors' => [[
+                        'code' => 'idempotency_key_reused',
+                        'message' => 'This checkout key was already used for a different request.',
+                    ]],
+                ], 409);
+            }
 
-        $updatedAt = $existing->updated_at ? \Carbon\Carbon::parse($existing->updated_at) : null;
-        if ($updatedAt && $updatedAt->greaterThan(now()->subMinutes(2))) {
-            return response()->json([
-                'errors' => [[
-                    'code' => 'checkout_in_progress',
-                    'message' => 'This checkout request is still being processed.',
-                ]],
-            ], 409);
-        }
+            if ($existing->order_id) {
+                $order = Order::withoutGlobalScopes()->find($existing->order_id);
+                if ($order) {
+                    return $this->replayOrderResponse($order);
+                }
+                // A missing linked order requires reconciliation, not a new order.
+                return response()->json(['errors' => [['code' => 'checkout_in_progress',
+                    'message' => 'The previous checkout requires verification.']]], 409);
+            }
 
-        DB::table('checkout_idempotencies')
-            ->where('id', $existing->id)
-            ->update([
-                'status' => 'pending',
-                'order_id' => null,
-                'updated_at' => now(),
-                'expires_at' => now()->addDay(),
-            ]);
+            $updatedAt = $existing->updated_at ? \Carbon\Carbon::parse($existing->updated_at) : null;
+            if ($updatedAt && $updatedAt->greaterThan(now()->subMinutes(2))) {
+                return response()->json([
+                    'errors' => [[
+                        'code' => 'checkout_in_progress',
+                        'message' => 'This checkout request is still being processed.',
+                    ]],
+                ], 409);
+            }
 
-        return ['id' => $existing->id, 'key' => $key, 'owned' => true];
+            DB::table('checkout_idempotencies')->where('id', $existing->id)->whereNull('order_id')
+                ->update(['status' => 'pending', 'updated_at' => now(), 'expires_at' => now()->addDay()]);
+
+            return ['id' => $existing->id, 'key' => $key, 'owned' => true];
+        }, 1);
     }
 
     private function completeIdempotencyReservation(?array $reservation, Response $response): void
@@ -175,7 +210,7 @@ class CheckoutOrderLifecycleMiddleware
         $payload = $this->responsePayload($response);
         $orderId = data_get($payload, 'order_id');
 
-        if ($response->getStatusCode() === 200 && $orderId) {
+        if ($response->getStatusCode() >= 200 && $response->getStatusCode() < 300 && $orderId) {
             DB::table('checkout_idempotencies')
                 ->where('id', $reservation['id'])
                 ->update([
@@ -189,6 +224,7 @@ class CheckoutOrderLifecycleMiddleware
 
         DB::table('checkout_idempotencies')
             ->where('id', $reservation['id'])
+            ->whereNull('order_id')
             ->where('status', 'pending')
             ->delete();
     }
@@ -206,7 +242,27 @@ class CheckoutOrderLifecycleMiddleware
     private function responsePayload(Response $response): array
     {
         $decoded = json_decode((string) $response->getContent(), true);
+        if (is_array($decoded) && array_key_exists('content', $decoded)) {
+            return is_array($decoded['content']) ? $decoded['content'] : ['errors' => $decoded['errors'] ?? []];
+        }
         return is_array($decoded) ? $decoded : [];
+    }
+
+    private function attachWebProof(Request $request, Response $response): Response
+    {
+        if (!WebCheckoutAccess::isWeb($request) || $response->getStatusCode() < 200 || $response->getStatusCode() >= 300) {
+            return $response;
+        }
+        $orderId = data_get($this->responsePayload($response), 'order_id');
+        if ($orderId) {
+            $order = Order::withoutGlobalScopes()->find($orderId);
+            $createdUser = $request->attributes->get('mili_checkout_created_user_id');
+            if ($order && (((bool) $order->is_guest && (string) $order->user_id === (string) $request->input('guest_id'))
+                || ($createdUser !== null && !(bool) $order->is_guest && (string) $createdUser === (string) $order->user_id))) {
+                return WebCheckoutAccess::attach($request, $order, $response);
+            }
+        }
+        return $response;
     }
 
     private function requestFingerprint(Request $request, string $userId, int $isGuest): string

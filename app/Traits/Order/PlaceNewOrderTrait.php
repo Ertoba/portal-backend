@@ -52,6 +52,7 @@ use App\Support\Notification\SendNotification;
 use App\Services\System\BusinessSettingService;
 use App\Services\System\CurrencyService;
 use App\Support\Storage\FileStorage;
+use App\Services\CheckoutReservationService;
 
 trait PlaceNewOrderTrait
 {
@@ -70,9 +71,15 @@ trait PlaceNewOrderTrait
         }
         try {
             DB::beginTransaction();
+            $cartConflict = app(\App\Services\CheckoutCartGuard::class)->lockAndCheck($request, $is_prescription);
+            if ($cartConflict !== null) {
+                DB::rollBack();
+                return $cartConflict;
+            }
             $createNewUser =  $this->createNewUser($request);
 
             if (data_get($createNewUser, 'newUser') === true) {
+                $request->attributes->set('mili_checkout_created_user_id', (string) data_get($createNewUser, 'user.id'));
                 $request->merge([
                     'is_guest' => 0,
                     'user' => data_get($createNewUser, 'user'),
@@ -413,7 +420,8 @@ trait PlaceNewOrderTrait
                         $order->is_guest,
                         $request->store_id,
                         getModuleId($request->header('moduleId')),
-                        (isset($request->is_buy_now) && $request->is_buy_now == 1 && $request->cart_id) ? $request->cart_id : null
+                        (isset($request->is_buy_now) && $request->is_buy_now == 1 && $request->cart_id) ? $request->cart_id : null,
+                        (int) $request->input('is_buy_now', 0) !== 1,
                     );
 
                     if (isset($request->is_buy_now) && $request->is_buy_now == 1) {
@@ -771,30 +779,7 @@ trait PlaceNewOrderTrait
                 );
 
                 if (count($product_data) > 0) {
-                    // BOGO/Bundle can put the same item on two cart lines (a "buy 1 get 1" of the
-                    // identical product is the classic case). Each line held its own clone of the
-                    // item read before any decrement happened, so decrementing and saving them
-                    // independently made the second save's stale in-memory value overwrite the
-                    // first's -- a bundle needing -2 stock only ever lost -1. Summing quantity per
-                    // item (+variant) before decrementing applies one write per item instead.
-                    $stockAdjustments = [];
-
-                    foreach ($product_data as $item) {
-                        $key = get_class($item['item']).'|'.$item['item']->getKey().'|'.($item['variant'] ?? '');
-
-                        if (isset($stockAdjustments[$key])) {
-                            $stockAdjustments[$key]['quantity'] += $item['quantity'];
-                        } else {
-                            $stockAdjustments[$key] = $item;
-                        }
-                    }
-
-                    foreach ($stockAdjustments as $item) {
-                        self::updateItemStock($item['item'], $item['quantity'], $item['variant'])?->save();
-                        if ($item['item'] instanceof Item) {
-                            self::updateFlashSaleStock($item['item'], $item['quantity'])?->save();
-                        }
-                    }
+                    self::reserveItemStockAtomically($product_data);
                 }
                 $store->increment('total_order');
 
@@ -808,7 +793,24 @@ trait PlaceNewOrderTrait
                     orderTaxIds: $orderTaxIds,
                 );
             }
-            if (!isset($request->is_buy_now) || (isset($request->is_buy_now) && $request->is_buy_now == 0)) {
+            $checkoutReservation = null;
+            $preserveWebCart = $request->header('X-Mili-Checkout-Client') === 'web'
+                && $request->header('X-Mili-Checkout-Gateway') === 'keepz'
+                && $order->payment_method === 'digital_payment' && $order->payment_status === 'unpaid'
+                && (int) $request->input('is_buy_now', 0) !== 1;
+            $webCartIds = $preserveWebCart ? collect($carts ?? [])->pluck('id')->filter()->all() : [];
+            // Generic digital payment is not proof the selected gateway is
+            // Keepz. Native/legacy Keepz checkouts are enrolled when their
+            // known Keepz intent is opened; other gateways keep their contract.
+            if ($preserveWebCart && (!empty($product_data) || $webCartIds)) {
+                $checkoutReservation = app(CheckoutReservationService::class)->register(
+                    $order,
+                    true,
+                    $webCartIds,
+                );
+            }
+            if ((!$preserveWebCart || !$checkoutReservation)
+                && (!isset($request->is_buy_now) || (isset($request->is_buy_now) && $request->is_buy_now == 0))) {
                 foreach ($carts ?? [] as $cart) {
                     $cart?->delete();
                 }
@@ -863,6 +865,13 @@ trait PlaceNewOrderTrait
                 'user_id' => (int) $order->user_id,
             ], 200);
         } catch (\Exception $exception) {
+            if ($exception instanceof \Illuminate\Database\QueryException
+                && ((string) $exception->getCode() === '40001'
+                    || in_array((int) ($exception->errorInfo[1] ?? 0), [1213, 1205], true))) {
+                // The outer checkout middleware owns rollback-to-entry and a
+                // safe 409. Never replay provider/order side effects here.
+                throw $exception;
+            }
             Log::error('PlaceNewOrder', [$exception->getFile(), $exception->getLine(), $exception->getMessage()]);
             DB::rollBack();
             // Never serialize a caught exception back to the customer.

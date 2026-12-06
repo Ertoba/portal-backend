@@ -3,7 +3,11 @@
 namespace App\Services;
 
 use App\Models\PaymentRequest;
+use App\Models\Order;
+use App\Support\Payment\KeepzAttemptState;
 use App\Support\Payment\KeepzStatusIdentity;
+use App\Support\Payment\KeepzOrderSettlement;
+use App\Support\Payment\KeepzMoney;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -58,8 +62,11 @@ class KeepzGatewayLifecycleService
 
     public function inspect(PaymentRequest $payment): array
     {
+        if (KeepzAttemptState::reviewRequired($payment)) {
+            return $this->result('review', null, 'settlement_requires_review');
+        }
         if ((int) $payment->is_paid === 1) {
-            return $this->result('paid', 'success');
+            return $this->paidInspection($payment);
         }
 
         if (!$this->isConfigured()) {
@@ -100,7 +107,7 @@ class KeepzGatewayLifecycleService
             }
 
             $this->finalizeSuccessfulPayment($payment, $payload);
-            return $this->result('paid', $status, null, $payload);
+            return $this->paidInspection($payment->fresh() ?? $payment, $payload);
         }
 
         if (in_array($status, self::ACTIVE_STATUSES, true)) {
@@ -109,6 +116,9 @@ class KeepzGatewayLifecycleService
 
         if (in_array($status, self::TERMINAL_STATUSES, true)) {
             $this->markTerminal($payment, $status, $payload);
+            if (str_contains($status, 'refund')) {
+                return $this->result('review', $status, 'settlement_requires_review', $payload);
+            }
             return $this->result('terminal', $status, null, $payload);
         }
 
@@ -116,8 +126,31 @@ class KeepzGatewayLifecycleService
         return $this->result('unknown', $status, 'unrecognized_status', $payload);
     }
 
+    private function paidInspection(PaymentRequest $payment, ?array $payload = null): array
+    {
+        if (KeepzAttemptState::reviewRequired($payment)) {
+            return $this->result('review', 'success', 'settlement_requires_review', $payload);
+        }
+        if (KeepzOrderSettlement::handles($payment)) {
+            $order = Order::withoutGlobalScopes()->find($payment->attribute_id);
+            if (!$order || $order->payment_status !== 'paid'
+                || in_array($order->order_status, ['canceled', 'cancelled'], true) || $order->canceled !== null) {
+                return $this->result('review', 'success', 'settlement_requires_review', $payload);
+            }
+        }
+        return (bool) $payment->is_paid
+            ? $this->result('paid', 'success', null, $payload)
+            : $this->result('unknown', 'success', 'settlement_not_finalized', $payload);
+    }
+
     public function cancel(PaymentRequest $payment): array
     {
+        if (KeepzOrderSettlement::handles($payment)) {
+            // The reservation service has claimed the order before arriving
+            // here. Network I/O must not hold the payment row against callback.
+            $current = PaymentRequest::query()->whereKey($payment->id)->first();
+            return $current ? $this->cancelLocked($current) : $this->result('unknown', null, 'payment_not_found');
+        }
         return DB::transaction(function () use ($payment): array {
             $locked = PaymentRequest::query()->whereKey($payment->id)->lockForUpdate()->first();
             if ($locked === null) {
@@ -225,6 +258,10 @@ class KeepzGatewayLifecycleService
 
     private function finalizeSuccessfulPayment(PaymentRequest $payment, array $payload): void
     {
+        if (KeepzOrderSettlement::handles($payment)) {
+            app(KeepzOrderSettlement::class)->settle($payment, $payload);
+            return;
+        }
         $transactionId = (string) (
             data_get($payload, 'orderId')
             ?? data_get($payload, 'transactionId')
@@ -262,7 +299,7 @@ class KeepzGatewayLifecycleService
         $actualAmount = data_get($payload, 'amount') ?? data_get($payload, 'acquiringAmount');
         $actualCurrency = data_get($payload, 'initialCurrency') ?? data_get($payload, 'currency');
 
-        if ($actualAmount !== null && abs(((float) $actualAmount) - ((float) $payment->payment_amount)) > 0.01) {
+        if ($actualAmount !== null && !KeepzMoney::same($actualAmount, $payment->payment_amount)) {
             Log::error('Keepz recovery amount mismatch', [
                 'payment_request_id' => $payment->id,
                 'expected_amount' => $payment->payment_amount,

@@ -16,6 +16,11 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Crypt;
+use App\Services\CheckoutReservationService;
+use App\Support\Payment\KeepzOrderSettlement;
+use App\Support\Payment\KeepzMoney;
+use App\Support\Payment\KeepzAttemptState;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use phpseclib3\Crypt\PublicKeyLoader;
@@ -57,21 +62,92 @@ class KeepzPaymentController extends Controller
         return $this->withCreationLock($request->input('payment_id'), fn () => $this->hostedPayment($request));
     }
 
-    /** Serialize provider creation, cancellation and callback metadata per ID. */
+    /** Durable creation lease: no provider request runs inside an SQL retry. */
     private function withCreationLock(mixed $paymentId, callable $create)
     {
         if (! is_string($paymentId) || ! Str::isUuid($paymentId)) {
             return $create(); // Preserve the existing input validation response.
         }
 
-        return DB::transaction(function () use ($paymentId, $create) {
+        $nonce = (string) Str::uuid();
+        $started = false;
+        $claim = DB::transaction(function () use ($paymentId, $nonce, &$started) {
+            $candidate = PaymentRequest::query()->whereKey($paymentId)->first();
+            $order = $candidate && KeepzOrderSettlement::handles($candidate)
+                ? Order::withoutGlobalScopes()->whereKey($candidate->attribute_id)->lockForUpdate()->first() : null;
+            if ($candidate && KeepzOrderSettlement::handles($candidate)
+                && (!$order || !app(CheckoutReservationService::class)->allowsPaymentCreation($order))) {
+                return response()->json(['state' => $order?->payment_status === 'paid' ? 'paid' : 'blocked', 'message' => 'This order cannot start another payment.'], 409);
+            }
             $locked = PaymentRequest::query()->whereKey($paymentId)->lockForUpdate()->first();
+            if ($locked && KeepzAttemptState::reviewRequired($locked)) {
+                return response()->json(['state' => 'review'], 409);
+            }
+            if (!$locked || (bool) $locked->is_paid) {
+                return response()->json(['state' => $locked?->is_paid ? 'paid' : 'blocked'], 409);
+            }
+            $metadata = $this->getPaymentMetadata($locked);
             if ($locked && ! (bool) $locked->is_paid
-                && ! empty($this->getPaymentMetadata($locked)['keepz_failure_handled'])) {
+                && ! empty($metadata['keepz_failure_handled'])) {
                 return response()->json(['message' => 'This payment session is no longer active.'], 409);
             }
-            return $create();
-        }, 3);
+            if (!empty($metadata['keepz_creation_inflight']) || !empty($metadata['keepz_creation_unknown'])) {
+                return response()->json(['state' => 'unknown', 'message' => 'The existing payment requires verification.'], 409);
+            }
+            if ($this->cachedCheckoutUrl($locked) !== null) {
+                return null;
+            }
+            $metadata['keepz_creation_inflight'] = true;
+            $metadata['keepz_creation_started_at'] = now()->toIso8601String();
+            $metadata['keepz_creation_nonce'] = $nonce;
+            $this->updatePaymentMetadata($locked, $metadata);
+            $started = true;
+            return null;
+        }, 1);
+        if ($claim !== null) {
+            return $claim;
+        }
+        try {
+            $response = $create();
+        } catch (Throwable $exception) {
+            Log::warning('Keepz creation requires reconciliation', ['payment_id' => $paymentId, 'exception_type' => get_class($exception)]);
+            $response = response()->json(['state' => 'unknown', 'message' => 'Payment status could not be verified.'], 503);
+        }
+        return DB::transaction(function () use ($paymentId, $nonce, $started, $response) {
+            $candidate = PaymentRequest::query()->whereKey($paymentId)->first();
+            $order = $candidate && KeepzOrderSettlement::handles($candidate)
+                ? Order::withoutGlobalScopes()->whereKey($candidate->attribute_id)->lockForUpdate()->first() : null;
+            $locked = PaymentRequest::query()->whereKey($paymentId)->lockForUpdate()->first();
+            if (!$locked) {
+                return response()->json(['state' => 'unknown'], 409);
+            }
+            $metadata = $this->getPaymentMetadata($locked);
+            if ($started && ($metadata['keepz_creation_nonce'] ?? null) === $nonce) {
+                $metadata['keepz_creation_inflight'] = false;
+                $metadata['keepz_creation_unknown'] = empty($metadata['keepz_order_url_received'])
+                    && !KeepzAttemptState::verifiedTerminal($locked) && !(bool) $locked->is_paid;
+                $this->updatePaymentMetadata($locked, $metadata);
+            }
+            if ((bool) $locked->is_paid) {
+                return response()->json(['state' => KeepzAttemptState::reviewRequired($locked) ? 'review' : 'paid',
+                    'payment_status' => $order?->payment_status ?? 'paid'], 409);
+            }
+            if ($order && !app(CheckoutReservationService::class)->allowsPaymentCreation($order)) {
+                return response()->json(['state' => 'blocked', 'message' => 'This checkout requires reconciliation.'], 409);
+            }
+            return $response;
+        }, 1);
+    }
+
+    private function cachedCheckoutUrl(PaymentRequest $payment): ?string
+    {
+        try {
+            $encrypted = $this->getPaymentMetadata($payment)['keepz_checkout_url_encrypted'] ?? null;
+            $url = is_string($encrypted) ? Crypt::decryptString($encrypted) : null;
+            return is_string($url) && filter_var($url, FILTER_VALIDATE_URL) ? $url : null;
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private function hostedPayment(Request $request)
@@ -90,13 +166,15 @@ class KeepzPaymentController extends Controller
             return response()->json($this->response_formatter(GATEWAYS_DEFAULT_204), 200);
         }
 
-        $response = $this->createKeepzOrder($payment);
+        $cached = $this->cachedCheckoutUrl($payment);
+        $response = $cached !== null ? ['urlForQR' => $cached] : $this->createKeepzOrder($payment);
         $redirectUrl = $this->redirectUrlFromResponse($response);
 
         if ($redirectUrl !== null) {
             $metadata = $this->getPaymentMetadata($payment);
             $metadata['keepz_order_created_at'] = now()->toIso8601String();
             $metadata['keepz_order_url_received'] = true;
+            $metadata['keepz_checkout_url_encrypted'] = Crypt::encryptString($redirectUrl);
             $metadata['keepz_create_response'] = $this->safeGatewayPayload($response);
             $this->updatePaymentMetadata($payment, $metadata);
 
@@ -172,6 +250,17 @@ class KeepzPaymentController extends Controller
         }
 
         $flow = (string) $request->input('keepz_flow');
+        $cached = $this->cachedCheckoutUrl($payment);
+        if ($cached !== null) {
+            $metadata = $this->getPaymentMetadata($payment);
+            return response()->json([
+                'payment_id' => $payment->id, 'url' => $cached, 'fallback_url' => $cached,
+                'flow' => $metadata['keepz_mobile_flow'] ?? 'hosted',
+                'provider' => $metadata['keepz_mobile_provider'] ?? null,
+                'hosted_fallback' => (bool) ($metadata['keepz_mobile_hosted_fallback'] ?? true),
+                'action' => $this->mobileIntentAction($metadata['keepz_mobile_flow'] ?? 'hosted', (bool) ($metadata['keepz_mobile_hosted_fallback'] ?? true)),
+            ])->header('Cache-Control', 'no-store, private');
+        }
         $directOptions = $this->directOptionsFromRequest($request);
 
         if ($directOptions === null) {
@@ -210,6 +299,7 @@ class KeepzPaymentController extends Controller
         $metadata = $this->getPaymentMetadata($payment);
         $metadata['keepz_order_created_at'] = now()->toIso8601String();
         $metadata['keepz_order_url_received'] = true;
+        $metadata['keepz_checkout_url_encrypted'] = Crypt::encryptString($redirectUrl);
         $metadata['keepz_mobile_flow'] = $flow;
         $metadata['keepz_mobile_provider'] = $request->input('keepz_provider');
         $metadata['keepz_mobile_hosted_fallback'] = $usedHostedFallback;
@@ -1106,6 +1196,11 @@ class KeepzPaymentController extends Controller
                 return 'amount_or_currency_mismatch';
             }
 
+            if (KeepzOrderSettlement::handles($payment)) {
+                app(KeepzOrderSettlement::class)->settle($payment, $payload);
+                return $status;
+            }
+
             if (KeepzCashCollectionSettlement::handles($payment) || KeepzWalletSettlement::handles($payment)) {
                 // Never publish is_paid before the cash/wallet ledger and its
                 // payment-specific receipt commit. Hook errors roll back all
@@ -1190,7 +1285,7 @@ class KeepzPaymentController extends Controller
         $actualAmount = data_get($payload, 'amount') ?? data_get($payload, 'acquiringAmount');
         $actualCurrency = data_get($payload, 'initialCurrency') ?? data_get($payload, 'currency');
 
-        if ($actualAmount !== null && abs(((float) $actualAmount) - ((float) $payment->payment_amount)) > 0.01) {
+        if ($actualAmount !== null && !KeepzMoney::same($actualAmount, $payment->payment_amount)) {
             Log::error('Keepz successful payment amount mismatch', [
                 'payment_request_id' => $payment->id,
                 'expected_amount' => $payment->payment_amount,
@@ -1256,13 +1351,22 @@ class KeepzPaymentController extends Controller
 
     private function updatePaymentMetadata(PaymentRequest $payment, array $metadata): void
     {
-        $encodedMetadata = json_encode($metadata, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-
-        $this->payment::where(['id' => $payment->id])->update([
-            'additional_data' => $encodedMetadata,
-        ]);
-
-        $payment->additional_data = $encodedMetadata;
+        DB::transaction(function () use ($payment, $metadata): void {
+            $current = PaymentRequest::query()->whereKey($payment->id)->lockForUpdate()->first();
+            if (!$current) {
+                return;
+            }
+            $existing = $this->getPaymentMetadata($current);
+            $merged = array_replace($existing, $metadata);
+            foreach (['keepz_paid_at', 'keepz_recovery_paid_at', 'keepz_failure_handled', 'keepz_failure_status', 'keepz_recovery_terminal_at', 'keepz_settlement_review_required'] as $key) {
+                if (!empty($existing[$key])) {
+                    $merged[$key] = $existing[$key];
+                }
+            }
+            $encodedMetadata = json_encode($merged, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            PaymentRequest::query()->whereKey($payment->id)->update(['additional_data' => $encodedMetadata]);
+            $payment->additional_data = $encodedMetadata;
+        }, 1);
     }
 
     private function safeGatewayPayload(?array $payload): ?array

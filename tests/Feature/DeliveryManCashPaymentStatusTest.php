@@ -442,14 +442,17 @@ final class DeliveryManCashPaymentStatusTest extends TestCase
         }
     }
 
-    public function test_canceled_session_cannot_create_an_order_again_and_creation_is_transactional(): void
+    public function test_canceled_session_cannot_create_again_and_creation_lease_commits_before_provider_io(): void
     {
         $payment = $this->payment();
         $reflection = new ReflectionClass(KeepzPaymentController::class);
         $controller = $reflection->newInstanceWithoutConstructor();
         $creates = 0;
         $create = function () use (&$creates): string {
-            $this->assertGreaterThan(0, DB::transactionLevel());
+            $this->assertSame(0, DB::transactionLevel());
+            $metadata = json_decode(PaymentRequest::query()->findOrFail(self::PAYMENT_ID)->additional_data, true);
+            $this->assertTrue($metadata['keepz_creation_inflight']);
+            $this->assertNotEmpty($metadata['keepz_creation_nonce']);
             $creates++;
             return 'test-only-created';
         };

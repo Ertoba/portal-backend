@@ -33,4 +33,9 @@ class CheckoutPaymentRecoveryController extends Controller
     {
         return $this->recoveryService->switchToCod($request, $order);
     }
+
+    public function cancel(Request $request, int $order): JsonResponse
+    {
+        return $this->recoveryService->cancel($request, $order);
+    }
 }

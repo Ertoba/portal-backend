@@ -50,6 +50,8 @@ use App\Services\System\NotificationMessageService;
 use App\Support\Storage\FileStorage;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use App\Models\CheckoutStockReservation;
+use Illuminate\Support\Facades\Schema;
 
 class OrderService extends BaseService
 {
@@ -470,26 +472,38 @@ class OrderService extends BaseService
 
     public function cancel(Order $order, array $data = []): bool
     {
-        $this->restoreStock($order);
-
-        if ($order->is_guest == 0) {
-            $this->refundBeforeDelivered($order);
-        }
-
-        $order->order_status = 'canceled';
-        $order->canceled = now();
-        $order->cancellation_reason = $data['reason'] ?? null;
-        $order->cancellation_note = $data['note'] ?? null;
-        $order->canceled_by = 'customer';
-        $order->save();
-
-        if ($order->store) {
-            Helpers::increment_order_count($order->store);
-        }
-
-        SendNotification::sendOrderNotifications($order);
-
-        return true;
+        return DB::transaction(function () use ($order, $data): bool {
+            $locked = Order::withoutGlobalScopes()->whereKey($order->id)->lockForUpdate()->first();
+            if (!$locked || in_array($locked->order_status, ['canceled', 'cancelled'], true) || $locked->canceled !== null) {
+                return false;
+            }
+            $reservation = Schema::hasTable('checkout_stock_reservations')
+                ? CheckoutStockReservation::where('order_id', $locked->id)->lockForUpdate()->first()
+                : null;
+            if ($reservation?->restored_at !== null) {
+                return false;
+            }
+            $this->restoreStock($locked);
+            if ($locked->is_guest == 0) {
+                $this->refundBeforeDelivered($locked);
+            }
+            $locked->forceFill([
+                'order_status' => 'canceled', 'canceled' => now(),
+                'cancellation_reason' => $data['reason'] ?? null,
+                'cancellation_note' => $data['note'] ?? null, 'canceled_by' => 'customer',
+            ])->saveOrFail();
+            $reservation?->forceFill(['status' => 'released', 'restored_at' => now(),
+                'lease_token' => null, 'lease_expires_at' => null, 'next_check_at' => null])->saveOrFail();
+            if ($locked->store) Helpers::increment_order_count($locked->store);
+            $order->setRawAttributes($locked->getAttributes(), true);
+            // A notification failure must not turn a committed cancellation
+            // into a retry that would restore stock/refund a second time.
+            DB::afterCommit(function () use ($locked): void {
+                try { SendNotification::sendOrderNotifications($locked); }
+                catch (\Throwable) { Log::warning('Canceled order notification deferred', ['order_id' => $locked->id]); }
+            });
+            return true;
+        }, 3);
     }
 
     public function findForPayment(array $filters = []): ?Order
@@ -1772,27 +1786,27 @@ class OrderService extends BaseService
 
     private function restoreStock(Order $order): void
     {
-        $hasStock = config('module.'.$order->module->module_type)['stock'] ?? false;
+        $hasStock = config('module.'.($order->module?->module_type ?? '').'.stock', false);
         $hasFlashDiscount = $order->flash_admin_discount_amount > 0 && $order->flash_store_discount_amount > 0;
 
         if (! $hasStock && ! $hasFlashDiscount) {
             return;
         }
 
+        $stockLines = [];
         foreach ($order->details as $detail) {
             if ($hasStock) {
                 $variation = json_decode($detail->variation, true);
-                self::updateItemStock(
-                    $detail->campaign ?? $detail->item,
-                    -$detail->quantity,
-                    empty($variation) ? null : $variation[0]['type']
-                )?->save();
+                $stockLines[] = ['item' => $detail->campaign ?? $detail->item,
+                    'quantity' => $detail->quantity,
+                    'variant' => empty($variation) ? null : ($variation[0]['type'] ?? null)];
             }
 
-            if ($hasFlashDiscount) {
+            if ($hasFlashDiscount && !$hasStock && $detail->item) {
                 self::updateFlashSaleStock($detail->item, $detail->quantity, true)?->save();
             }
         }
+        if ($stockLines) self::reserveItemStockAtomically($stockLines, true, $hasFlashDiscount);
     }
 
     private function findLatestUnpaid(mixed $userId): ?Order
