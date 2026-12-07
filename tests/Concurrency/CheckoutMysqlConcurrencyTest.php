@@ -148,7 +148,8 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
             // Force an RR snapshot while the first actor's reservation is still
             // uncommitted. A plain repeatable-read SELECT after waiting is wrong.
             $before = DB::table('checkout_stock_reservations')->count();
-            $this->send($socket, ['event' => 'entering', 'snapshot_count' => $before]);
+            $this->send($socket, ['event' => 'entering', 'snapshot_count' => $before,
+                'connection_id' => (int) DB::selectOne('SELECT CONNECTION_ID() AS id')->id]);
             $response = app(CheckoutCartGuard::class)->lockAndCheck($this->checkoutRequest('different_cart_key_0002'));
             if ($response === null) DB::table('orders')->insert(['id' => 1002]);
             DB::commit();
@@ -158,6 +159,7 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         $ready = $this->start($second);
         $this->assertNotSame($firstReady['connection_id'], $ready['connection_id']);
         $entering = $this->receive($second['socket'], 'entering');
+        $this->assertSame($ready['connection_id'], $entering['connection_id']);
         $this->assertSame(0, $entering['snapshot_count']);
         $this->assertActualLockWait($ready['connection_id'], $second);
         $this->send($first['socket'], ['event' => 'commit']);
@@ -194,7 +196,8 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         $this->receive($first['socket'], 'locked');
         $second = $this->actor(function ($socket): array {
             $stale = DB::table('checkout_idempotencies')->where('id', 1)->first();
-            $this->send($socket, ['event' => 'entering', 'stale_order_id' => $stale->order_id]);
+            $this->send($socket, ['event' => 'entering', 'stale_order_id' => $stale->order_id,
+                'connection_id' => (int) DB::selectOne('SELECT CONNECTION_ID() AS id')->id]);
             $method = new ReflectionMethod(CheckoutOrderLifecycleMiddleware::class, 'handleExistingReservation');
             $response = $method->invoke(new CheckoutOrderLifecycleMiddleware(), $stale,
                 $stale->idempotency_key, '7', 1, 'same-fingerprint');
@@ -202,7 +205,9 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         });
         $ready = $this->start($second);
         $this->assertNotSame($firstReady['connection_id'], $ready['connection_id']);
-        $this->assertNull($this->receive($second['socket'], 'entering')['stale_order_id']);
+        $entering = $this->receive($second['socket'], 'entering');
+        $this->assertSame($ready['connection_id'], $entering['connection_id']);
+        $this->assertNull($entering['stale_order_id']);
         $this->assertActualLockWait($ready['connection_id'], $second);
         $this->send($first['socket'], ['event' => 'commit']);
         $this->receive($first['socket'], 'result');
@@ -231,7 +236,8 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         $this->receive($first['socket'], 'locked');
         $second = $this->actor(function ($socket): array {
             DB::beginTransaction();
-            $this->send($socket, ['event' => 'entering']);
+            $this->send($socket, ['event' => 'entering',
+                'connection_id' => (int) DB::selectOne('SELECT CONNECTION_ID() AS id')->id]);
             try {
                 $this->reserveLastUnit();
                 DB::commit();
@@ -243,7 +249,8 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         });
         $ready = $this->start($second);
         $this->assertNotSame($firstReady['connection_id'], $ready['connection_id']);
-        $this->receive($second['socket'], 'entering');
+        $entering = $this->receive($second['socket'], 'entering');
+        $this->assertSame($ready['connection_id'], $entering['connection_id']);
         $this->assertActualLockWait($ready['connection_id'], $second);
         $this->send($first['socket'], ['event' => 'commit']);
         $this->assertTrue($this->receive($first['socket'], 'result')['data']['reserved']);
@@ -361,7 +368,31 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
             }
             usleep(20000);
         } while (microtime(true) < $deadline);
-        $this->fail('The contender never entered a real InnoDB lock wait; concurrency was not exercised.');
+        $this->fail('The contender never entered a real InnoDB lock wait; concurrency was not exercised. '
+            .'Safe observer diagnostics: '.json_encode($this->observerDiagnostics($connectionId), JSON_THROW_ON_ERROR));
+    }
+
+    private function observerDiagnostics(int $connectionId): array
+    {
+        // Deliberately omit process SQL, transaction queries, lock record DATA,
+        // bindings, account names and credentials. These are fixture identities
+        // and lock classifications only, queried on the disposable CI server.
+        $queries = [
+            'observer' => 'SELECT CONNECTION_ID() AS id, DATABASE() AS db',
+            'sessions' => "SELECT ID AS id, COMMAND AS command, STATE AS state FROM information_schema.processlist WHERE DB = 'mili_checkout_test' ORDER BY ID",
+            'transactions' => 'SELECT trx_mysql_thread_id AS id, trx_state AS state, trx_isolation_level AS isolation_level FROM information_schema.innodb_trx ORDER BY trx_mysql_thread_id',
+            'row_locks' => "SELECT t.PROCESSLIST_ID AS id, l.OBJECT_NAME AS table_name, l.INDEX_NAME AS index_name, l.LOCK_TYPE AS lock_type, l.LOCK_MODE AS lock_mode, l.LOCK_STATUS AS lock_status FROM performance_schema.data_locks l LEFT JOIN performance_schema.threads t ON t.THREAD_ID = l.THREAD_ID WHERE l.OBJECT_SCHEMA = 'mili_checkout_test' ORDER BY t.PROCESSLIST_ID LIMIT 30",
+            'metadata_waits' => "SELECT t.PROCESSLIST_ID AS id, l.OBJECT_NAME AS table_name, l.LOCK_TYPE AS lock_type, l.LOCK_STATUS AS lock_status FROM performance_schema.metadata_locks l LEFT JOIN performance_schema.threads t ON t.THREAD_ID = l.OWNER_THREAD_ID WHERE l.OBJECT_SCHEMA = 'mili_checkout_test' AND l.LOCK_STATUS = 'PENDING' LIMIT 20",
+        ];
+        $result = ['contender_id' => $connectionId];
+        foreach ($queries as $key => $query) {
+            try {
+                $result[$key] = DB::select($query);
+            } catch (Throwable $error) {
+                $result[$key] = ['error_type' => get_class($error), 'error_code' => (string) $error->getCode()];
+            }
+        }
+        return $result;
     }
 
     private function assertActorsExitedCleanly(): void
