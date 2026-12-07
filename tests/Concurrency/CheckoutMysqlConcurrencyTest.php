@@ -159,7 +159,7 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         $this->assertNotSame($firstReady['connection_id'], $ready['connection_id']);
         $entering = $this->receive($second['socket'], 'entering');
         $this->assertSame(0, $entering['snapshot_count']);
-        $this->assertActualLockWait($ready['connection_id']);
+        $this->assertActualLockWait($ready['connection_id'], $second);
         $this->send($first['socket'], ['event' => 'commit']);
         $this->receive($first['socket'], 'result');
         $result = $this->receive($second['socket'], 'result')['data'];
@@ -203,7 +203,7 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         $ready = $this->start($second);
         $this->assertNotSame($firstReady['connection_id'], $ready['connection_id']);
         $this->assertNull($this->receive($second['socket'], 'entering')['stale_order_id']);
-        $this->assertActualLockWait($ready['connection_id']);
+        $this->assertActualLockWait($ready['connection_id'], $second);
         $this->send($first['socket'], ['event' => 'commit']);
         $this->receive($first['socket'], 'result');
         $result = $this->receive($second['socket'], 'result')['data'];
@@ -244,7 +244,7 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         $ready = $this->start($second);
         $this->assertNotSame($firstReady['connection_id'], $ready['connection_id']);
         $this->receive($second['socket'], 'entering');
-        $this->assertActualLockWait($ready['connection_id']);
+        $this->assertActualLockWait($ready['connection_id'], $second);
         $this->send($first['socket'], ['event' => 'commit']);
         $this->assertTrue($this->receive($first['socket'], 'result')['data']['reserved']);
         $result = $this->receive($second['socket'], 'result')['data'];
@@ -345,10 +345,15 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         return $frame;
     }
 
-    private function assertActualLockWait(int $connectionId): void
+    private function assertActualLockWait(int $connectionId, array $actor): void
     {
         $deadline = microtime(true) + 8;
         do {
+            $readable = [$actor['socket']]; $write = null; $except = null;
+            if (stream_select($readable, $write, $except, 0, 0) > 0) {
+                $frame = $this->receive($actor['socket'], 'result');
+                $this->fail('Contender finished before its required lock wait: '.json_encode($frame));
+            }
             $waiting = DB::selectOne('SELECT trx_state AS state FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = ?', [$connectionId]);
             if (($waiting->state ?? null) === 'LOCK WAIT') {
                 $this->assertSame('LOCK WAIT', $waiting->state);
