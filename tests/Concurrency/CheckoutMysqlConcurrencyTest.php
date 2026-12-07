@@ -22,7 +22,8 @@ use Throwable;
  * No provider calls or production credentials. Not part of the default suites.
  *
  * Child actors use distinct PDO connections. A parent observer must see the
- * contender in InnoDB LOCK WAIT before it permits the first actor to commit;
+ * contender's live InnoDB RECORD lock wait, with the first actor as blocker,
+ * before it permits that first actor to commit;
  * merely starting two processes or waiting a fixed delay cannot pass this gate.
  */
 final class CheckoutMysqlConcurrencyTest extends TestCase
@@ -161,7 +162,7 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         $entering = $this->receive($second['socket'], 'entering');
         $this->assertSame($ready['connection_id'], $entering['connection_id']);
         $this->assertSame(0, $entering['snapshot_count']);
-        $this->assertActualLockWait($ready['connection_id'], $second);
+        $this->assertActualLockWait($ready['connection_id'], $second, $firstReady['connection_id'], 'carts');
         $this->send($first['socket'], ['event' => 'commit']);
         $this->receive($first['socket'], 'result');
         $result = $this->receive($second['socket'], 'result')['data'];
@@ -208,7 +209,7 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         $entering = $this->receive($second['socket'], 'entering');
         $this->assertSame($ready['connection_id'], $entering['connection_id']);
         $this->assertNull($entering['stale_order_id']);
-        $this->assertActualLockWait($ready['connection_id'], $second);
+        $this->assertActualLockWait($ready['connection_id'], $second, $firstReady['connection_id'], 'checkout_idempotencies');
         $this->send($first['socket'], ['event' => 'commit']);
         $this->receive($first['socket'], 'result');
         $result = $this->receive($second['socket'], 'result')['data'];
@@ -251,7 +252,7 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         $this->assertNotSame($firstReady['connection_id'], $ready['connection_id']);
         $entering = $this->receive($second['socket'], 'entering');
         $this->assertSame($ready['connection_id'], $entering['connection_id']);
-        $this->assertActualLockWait($ready['connection_id'], $second);
+        $this->assertActualLockWait($ready['connection_id'], $second, $firstReady['connection_id'], 'items');
         $this->send($first['socket'], ['event' => 'commit']);
         $this->assertTrue($this->receive($first['socket'], 'result')['data']['reserved']);
         $result = $this->receive($second['socket'], 'result')['data'];
@@ -352,7 +353,7 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
         return $frame;
     }
 
-    private function assertActualLockWait(int $connectionId, array $actor): void
+    private function assertActualLockWait(int $connectionId, array $actor, int $blockerId, string $table): void
     {
         $deadline = microtime(true) + 8;
         do {
@@ -361,9 +362,38 @@ final class CheckoutMysqlConcurrencyTest extends TestCase
                 $frame = $this->receive($actor['socket'], 'result');
                 $this->fail('Contender finished before its required lock wait: '.json_encode($frame));
             }
-            $waiting = DB::selectOne('SELECT trx_state AS state FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = ?', [$connectionId]);
-            if (($waiting->state ?? null) === 'LOCK WAIT') {
-                $this->assertSame('LOCK WAIT', $waiting->state);
+            // INNODB_TRX summaries can be stale/inconsistent with actual waits.
+            // Require the live MySQL 8 wait graph instead: the exact contender
+            // waiting on a RECORD held by the exact first actor on this table.
+            // https://dev.mysql.com/doc/refman/8.0/en/performance-schema-data-lock-waits-table.html
+            // https://dev.mysql.com/doc/refman/8.0/en/innodb-information-schema-internal-data.html
+            $waiting = DB::selectOne(<<<'SQL'
+                SELECT requested.LOCK_TYPE AS lock_type, requested.LOCK_STATUS AS requested_status,
+                    held.LOCK_STATUS AS held_status, requested.OBJECT_NAME AS table_name,
+                    waiter.PROCESSLIST_ID AS waiter_id, blocker.PROCESSLIST_ID AS blocker_id
+                FROM performance_schema.data_lock_waits AS waits
+                JOIN performance_schema.data_locks AS requested
+                    ON requested.ENGINE = waits.ENGINE
+                    AND requested.ENGINE_LOCK_ID = waits.REQUESTING_ENGINE_LOCK_ID
+                JOIN performance_schema.data_locks AS held
+                    ON held.ENGINE = waits.ENGINE
+                    AND held.ENGINE_LOCK_ID = waits.BLOCKING_ENGINE_LOCK_ID
+                JOIN performance_schema.threads AS waiter ON waiter.THREAD_ID = waits.REQUESTING_THREAD_ID
+                JOIN performance_schema.threads AS blocker ON blocker.THREAD_ID = waits.BLOCKING_THREAD_ID
+                WHERE waits.ENGINE = 'INNODB' AND waiter.PROCESSLIST_ID = ? AND blocker.PROCESSLIST_ID = ?
+                    AND requested.OBJECT_SCHEMA = 'mili_checkout_test' AND requested.OBJECT_NAME = ?
+                    AND held.OBJECT_SCHEMA = requested.OBJECT_SCHEMA AND held.OBJECT_NAME = requested.OBJECT_NAME
+                    AND requested.LOCK_TYPE = 'RECORD' AND requested.LOCK_STATUS = 'WAITING'
+                    AND held.LOCK_TYPE = 'RECORD' AND held.LOCK_STATUS = 'GRANTED'
+                LIMIT 1
+                SQL, [$connectionId, $blockerId, $table]);
+            if ($waiting !== null) {
+                $this->assertSame('RECORD', $waiting->lock_type);
+                $this->assertSame('WAITING', $waiting->requested_status);
+                $this->assertSame('GRANTED', $waiting->held_status);
+                $this->assertSame($table, $waiting->table_name);
+                $this->assertSame($connectionId, (int) $waiting->waiter_id);
+                $this->assertSame($blockerId, (int) $waiting->blocker_id);
                 return;
             }
             usleep(20000);
