@@ -81,8 +81,7 @@ class KeepzGatewayLifecycleService
         }
 
         if ((int) ($payload['statusCode'] ?? 0) === self::ORDER_NOT_FOUND_STATUS_CODE) {
-            $this->markAbsent($payment, $payload);
-            return $this->result('absent', 'not_found', 'provider_order_absent', $payload);
+            return $this->markAbsent($payment, $payload);
         }
 
         if (isset($payload['statusCode'])) {
@@ -188,8 +187,7 @@ class KeepzGatewayLifecycleService
 
         if (is_array($payload)
             && (int) ($payload['statusCode'] ?? 0) === self::ORDER_NOT_FOUND_STATUS_CODE) {
-            $this->markAbsent($payment, $payload);
-            return $this->result('absent', 'not_found', 'provider_order_absent', $payload);
+            return $this->markAbsent($payment, $payload);
         }
 
         // Keepz returns 6006 when an order is already finalised. Resolve the
@@ -239,20 +237,41 @@ class KeepzGatewayLifecycleService
         return $payload;
     }
 
-    private function markAbsent(PaymentRequest $payment, array $payload): void
+    private function markAbsent(PaymentRequest $payment, array $payload): array
     {
-        DB::transaction(function () use ($payment, $payload): void {
+        return DB::transaction(function () use ($payment, $payload): array {
             $locked = PaymentRequest::query()->whereKey($payment->id)->lockForUpdate()->first();
-            if ($locked === null || (bool) $locked->is_paid) {
-                return;
+            if ($locked === null) {
+                return $this->result('absent', 'not_found', 'provider_order_absent', $payload);
             }
+            if (KeepzAttemptState::reviewRequired($locked)) {
+                return $this->result('review', null, 'settlement_requires_review');
+            }
+            if ((bool) $locked->is_paid) {
+                return $this->paidInspection($locked);
+            }
+
             $metadata = $this->metadata($locked);
+            $receipt = $metadata['keepz_recovery_terminal_payload'] ?? null;
+            $receiptStatus = is_array($receipt) ? ($receipt['status'] ?? $receipt['orderStatus'] ?? null) : null;
+            // A canceled order can disappear from Keepz's status endpoint.
+            // Only reuse a recorded cancellation receipt for this exact attempt.
+            if (!empty($metadata['keepz_recovery_terminal_at'])
+                && in_array($metadata['keepz_recovery_terminal_status'] ?? null, ['canceled', 'cancelled'], true)
+                && is_string($receiptStatus)
+                && in_array($this->normalizeStatus($receiptStatus), ['canceled', 'cancelled'], true)
+                && KeepzStatusIdentity::matches((string) $locked->id, $receipt)) {
+                return $this->result('terminal', 'canceled', null, $receipt);
+            }
+
             $handledAt = now()->toIso8601String();
             $metadata['keepz_recovery_absent_at'] = $handledAt;
             $metadata['keepz_recovery_absent_payload'] = $this->safePayload($payload);
             $metadata['keepz_failure_handled'] = $metadata['keepz_failure_handled'] ?? $handledAt;
             $metadata['keepz_failure_status'] = 'provider_order_absent';
             $this->storeMetadata($locked, $metadata);
+
+            return $this->result('absent', 'not_found', 'provider_order_absent', $payload);
         }, 3);
     }
 
@@ -375,7 +394,7 @@ class KeepzGatewayLifecycleService
             && !empty($this->configValues?->integrator_private_key);
     }
 
-    private function sendEncryptedRequest(string $method, string $endpoint, array $payload): ?array
+    protected function sendEncryptedRequest(string $method, string $endpoint, array $payload): ?array
     {
         $envelope = $this->buildEncryptedEnvelope($payload);
         if ($envelope === null) {

@@ -110,7 +110,7 @@ final class CheckoutReservationServiceTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['wallet_transactions', 'admin_wallets', 'admins', 'admin_roles', 'users', 'data_settings', 'checkout_stock_reservations', 'carts', 'payment_requests', 'order_details', 'store_categories', 'items', 'orders', 'translations', 'modules'] as $table) {
+        foreach (['wallet_transactions', 'admin_wallets', 'admins', 'admin_roles', 'users', 'data_settings', 'checkout_stock_reservations', 'carts', 'payment_requests', 'order_details', 'store_categories', 'items', 'orders', 'translations', 'modules', 'addon_settings'] as $table) {
             Schema::dropIfExists($table);
         }
         parent::tearDown();
@@ -316,6 +316,78 @@ final class CheckoutReservationServiceTest extends TestCase
         $this->payment($order, 'foreign', ['payment_method' => 'other_gateway']);
         $this->assertSame('foreign_gateway_attempt', $this->service->cancel($order)['reason']);
         $this->assertSame(0, $item->fresh()->stock);
+    }
+
+    public function test_verified_keepz_cancel_releases_stock_when_followup_status_is_not_found(): void
+    {
+        [$order, $item] = $this->stockOrder();
+        $payment = $this->payment($order);
+        $gateway = $this->gatewayWithMockedTransport();
+        $gateway->shouldReceive('sendEncryptedRequest')->with('GET', '/api/integrator/order/status', Mockery::any())
+            ->once()->ordered()->andReturn(['status' => 'INITIAL', 'integratorOrderId' => $payment->id]);
+        $gateway->shouldReceive('sendEncryptedRequest')->with('DELETE', '/api/integrator/order/cancel', Mockery::any())
+            ->once()->ordered()->andReturn(['status' => 'CANCELLED', 'integratorOrderId' => $payment->id]);
+        $gateway->shouldReceive('sendEncryptedRequest')->with('GET', '/api/integrator/order/status', Mockery::any())
+            ->times(3)->ordered()->andReturn(['statusCode' => 6005]);
+        $service = new CheckoutReservationService($gateway);
+
+        $this->assertSame('canceled', $service->cancel($order)['state']);
+        $this->assertSame('canceled', $order->fresh()->order_status);
+        $this->assertSame(1, $item->fresh()->stock);
+
+        $this->assertSame('already_canceled', $service->cancel($order)['reason']);
+        $this->assertSame(1, $item->fresh()->stock);
+    }
+
+    public function test_keepz_not_found_requires_a_stored_cancellation_receipt_for_the_same_attempt(): void
+    {
+        $gateway = $this->gatewayWithMockedTransport();
+        $gateway->shouldReceive('sendEncryptedRequest')->with('GET', '/api/integrator/order/status', Mockery::any())
+            ->times(9)->andReturn(['statusCode' => 6005]);
+        $service = new CheckoutReservationService($gateway);
+
+        foreach ([
+            ['attempt-1', null, 'unknown', 0],
+            ['attempt-2', 'other-attempt', 'unknown', 0],
+            ['attempt-3', 'attempt-3', 'canceled', 1],
+        ] as [$attemptId, $receiptId, $state, $stock]) {
+            [$order, $item] = $this->stockOrder();
+            $metadata = ['keepz_failure_status' => 'provider_order_absent'];
+            if ($receiptId !== null) {
+                $metadata += [
+                    'keepz_recovery_terminal_at' => now()->toIso8601String(),
+                    'keepz_recovery_terminal_status' => 'canceled',
+                    'keepz_recovery_terminal_payload' => ['status' => 'CANCELLED', 'integratorOrderId' => $receiptId],
+                ];
+            }
+            $this->payment($order, $attemptId, ['additional_data' => json_encode($metadata)]);
+
+            $this->assertSame($state, $service->cancel($order)['state']);
+            $this->assertSame($stock, $item->fresh()->stock);
+        }
+    }
+
+    private function gatewayWithMockedTransport(): KeepzGatewayLifecycleService
+    {
+        Schema::create('addon_settings', function (Blueprint $table): void {
+            $table->string('key_name');
+            $table->string('settings_type');
+            $table->string('mode');
+            $table->text('test_values');
+        });
+        DB::table('addon_settings')->insert([
+            'key_name' => 'keepz',
+            'settings_type' => 'payment_config',
+            'mode' => 'test',
+            'test_values' => json_encode([
+                'identifier' => 'test',
+                'integrator_id' => 'test',
+                'keepz_public_key' => 'test',
+                'integrator_private_key' => 'test',
+            ]),
+        ]);
+
+        return Mockery::mock(KeepzGatewayLifecycleService::class, [])->makePartial()->shouldAllowMockingProtectedMethods();
     }
 
     public function test_provider_creation_inflight_blocks_cancel_without_provider_calls(): void
