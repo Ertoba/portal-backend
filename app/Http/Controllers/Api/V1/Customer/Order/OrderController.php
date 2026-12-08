@@ -154,8 +154,14 @@ class OrderController extends BaseApiController
                 ->where('attribute_id', $order->id)->where('payment_method', 'keepz')->exists()
             && $order->order_status !== 'canceled') {
             $resolution = app(\App\Services\CheckoutReservationService::class)->cancel($order, $payload);
-            if (($resolution['state'] ?? null) !== 'canceled') {
-                return $this->errorResponse(config('response.already_exists_409'), translate('messages.Payment status could not be verified. Please try again.'), 'payment_status_unavailable');
+            $state = $resolution['state'] ?? null;
+            if ($state !== 'canceled') {
+                [$code, $message] = match ($state) {
+                    'paid' => ['order_already_paid', __('checkout_recovery.already_paid')],
+                    'unknown' => ['payment_cancellation_pending', __('checkout_recovery.cancellation_pending')],
+                    default => ['payment_status_unavailable', __('checkout_recovery.payment_unverified')],
+                };
+                return response()->json(['message' => $message, 'errors' => [['code' => $code, 'message' => $message]]], 409);
             }
             return $this->responseFormatter(['message' => translate('messages.Order cancelled successfully')] + config('response.default_200'));
         }

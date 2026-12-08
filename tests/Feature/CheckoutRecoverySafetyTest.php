@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\CentralLogics\Helpers;
+use App\Models\Order;
 use App\Models\PaymentRequest;
 use App\Services\CheckoutPaymentRecoveryService;
 use App\Services\KeepzGatewayLifecycleService;
@@ -90,6 +91,38 @@ final class CheckoutRecoverySafetyTest extends TestCase
         $this->assertSame('pending', DB::table('orders')->value('order_status'));
         $this->assertNull(DB::table('checkout_stock_reservations')->value('restored_at'));
         Http::assertNothingSent();
+    }
+
+    public function test_payment_under_reconciliation_is_not_offered_or_sent_back_to_keepz(): void
+    {
+        DB::table('checkout_stock_reservations')->update([
+            'status' => 'needs_review',
+            'cancel_requested_at' => now(),
+        ]);
+        $gateway = Mockery::mock(KeepzGatewayLifecycleService::class);
+        $gateway->shouldNotReceive('inspect', 'cancel');
+        $service = new CheckoutPaymentRecoveryService($gateway);
+
+        $this->assertFalse(Order::withoutGlobalScopes()->whereKey(1)->withoutClosedCheckoutReservation()->exists());
+        $this->assertFalse($service->recoverable($this->request())->getData(true)['recoverable']);
+        $this->assertSame(409, $service->prepareRetry($this->request(), 1)->getStatusCode());
+        $response = $service->switchToCod($this->request(), 1);
+        $this->assertSame('payment_status_unavailable', $response->getData(true)['errors'][0]['code']);
+        $this->assertSame($response->getData(true)['errors'][0]['message'], $response->getData(true)['message']);
+        $this->assertSame('digital_payment', DB::table('orders')->value('payment_method'));
+        $this->assertNull(DB::table('checkout_stock_reservations')->value('restored_at'));
+    }
+
+    public function test_mobile_hosted_retry_reuses_active_attempt_and_allows_closed_attempt_to_restart(): void
+    {
+        $request = $this->request();
+        $request->merge(['resume_active' => true]);
+        $active = $this->service(null, ['state' => 'active', 'provider_status' => 'initial']);
+        $this->assertSame('active', $active->prepareRetry($request, 1)->getData(true)['state']);
+        $this->assertSame(1, DB::table('payment_requests')->count());
+
+        $closed = $this->service();
+        $this->assertSame('ready', $closed->prepareRetry($request, 1)->getData(true)['state']);
     }
 
     public function test_cancellation_winning_during_verification_cannot_be_resurrected_as_cod(): void

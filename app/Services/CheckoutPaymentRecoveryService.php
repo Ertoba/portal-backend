@@ -43,7 +43,7 @@ class CheckoutPaymentRecoveryService
         if ($resolution['state'] === 'paid') {
             return $this->errorResponse(
                 'order_already_paid',
-                'This order has already been paid.',
+                __('checkout_recovery.already_paid'),
                 409,
                 $order
             );
@@ -52,7 +52,7 @@ class CheckoutPaymentRecoveryService
         if ($resolution['state'] !== 'ready') {
             return $this->errorResponse(
                 'payment_status_unavailable',
-                'The previous payment status could not be verified. Please try again shortly.',
+                __('checkout_recovery.payment_unverified'),
                 409,
                 $order
             );
@@ -137,20 +137,25 @@ class CheckoutPaymentRecoveryService
             return $this->errorResponse('order_not_found', 'Order not found.', 404);
         }
 
-        $resolution = $this->prepareOrderForPaymentRetry($order);
+        $resumeActive = !WebCheckoutAccess::isWeb($request) && $request->boolean('resume_active');
+        $resolution = $this->prepareOrderForPaymentRetry($order, $resumeActive);
         if ($resolution['state'] === 'paid') {
             return $this->errorResponse(
                 'order_already_paid',
-                'This order has already been paid.',
+                __('checkout_recovery.already_paid'),
                 409,
                 $order
             );
         }
 
+        if ($resolution['state'] === 'active') {
+            return response()->json(['order_id' => $order->id, 'state' => 'active']);
+        }
+
         if ($resolution['state'] !== 'ready') {
             return $this->errorResponse(
                 'payment_status_unavailable',
-                'The payment status could not be verified safely.',
+                __('checkout_recovery.payment_unverified'),
                 409,
                 $order
             );
@@ -204,6 +209,7 @@ class CheckoutPaymentRecoveryService
             ->whereIn('payment_method', ['digital_payment', 'keepz'])
             ->where('payment_status', 'unpaid')
             ->whereIn('order_status', ['failed', 'pending'])
+            ->withoutClosedCheckoutReservation()
             ->where('created_at', '>=', now()->subDay())
             ->latest();
 
@@ -238,7 +244,7 @@ class CheckoutPaymentRecoveryService
         if ($order->payment_status === 'paid') {
             return $this->errorResponse(
                 'order_already_paid',
-                'This order has already been paid.',
+                __('checkout_recovery.already_paid'),
                 409,
                 $order
             );
@@ -260,7 +266,7 @@ class CheckoutPaymentRecoveryService
         if ($resolution['state'] === 'paid') {
             return $this->errorResponse(
                 'order_already_paid',
-                'This order has already been paid.',
+                __('checkout_recovery.already_paid'),
                 409,
                 $order
             );
@@ -269,7 +275,7 @@ class CheckoutPaymentRecoveryService
         if ($resolution['state'] !== 'ready') {
             return $this->errorResponse(
                 'payment_status_unavailable',
-                'The previous card payment could not be canceled safely.',
+                __('checkout_recovery.payment_unverified'),
                 409,
                 $order
             );
@@ -374,18 +380,18 @@ class CheckoutPaymentRecoveryService
         ]);
     }
 
-    private function prepareOrderForPaymentRetry(Order $order): array
+    private function prepareOrderForPaymentRetry(Order $order, bool $resumeActive = false): array
     {
-        return DB::transaction(function () use ($order): array {
+        return DB::transaction(function () use ($order, $resumeActive): array {
             $locked = Order::withoutGlobalScopes()->whereKey($order->id)->lockForUpdate()->first();
             if (!$locked) {
                 return ['state' => 'blocked'];
             }
-            return $this->prepareLockedOrderForPaymentRetry($locked);
+            return $this->prepareLockedOrderForPaymentRetry($locked, $resumeActive);
         }, 1);
     }
 
-    private function prepareLockedOrderForPaymentRetry(Order $order): array
+    private function prepareLockedOrderForPaymentRetry(Order $order, bool $resumeActive): array
     {
         if ($order->payment_status === 'paid') {
             return ['state' => 'paid'];
@@ -393,17 +399,15 @@ class CheckoutPaymentRecoveryService
 
         // Only unresolved checkout orders may enter payment recovery.
         // A canceled or progressed order must never start another payment.
-        if (!in_array($order->order_status, ['pending', 'failed'], true)) {
+        if (!in_array($order->order_status, ['pending', 'failed'], true) || $order->canceled !== null
+            || (Schema::hasTable('checkout_stock_reservations')
+                && CheckoutStockReservation::where('order_id', $order->id)->closedForPayment()->exists())) {
             return ['state' => 'blocked'];
         }
 
-        $inspection = $this->inspectOrderPayments($order, true);
-
-        if ($inspection['state'] === 'paid') {
-            return ['state' => 'paid'];
-        }
-
-        if ($inspection['state'] === 'ready') {
+        $inspection = $this->inspectOrderPayments($order, !$resumeActive);
+        if (in_array($inspection['state'], ['paid', 'ready'], true)
+            || ($resumeActive && $inspection['state'] === 'active')) {
             return $inspection;
         }
 
@@ -459,7 +463,10 @@ class CheckoutPaymentRecoveryService
 
             if ($inspection['state'] === 'active') {
                 if (!$cancelActive) {
-                    $activeResult ??= $inspection;
+                    if ($activeResult !== null) {
+                        $blockingResult ??= ['state' => 'unknown', 'provider_status' => null, 'error' => 'multiple_active_attempts'];
+                    }
+                    $activeResult = $inspection;
                     continue;
                 }
 
@@ -550,6 +557,7 @@ class CheckoutPaymentRecoveryService
             ->whereIn('payment_method', ['digital_payment', 'keepz'])
             ->where('payment_status', 'unpaid')
             ->whereIn('order_status', ['failed', 'pending'])
+            ->withoutClosedCheckoutReservation()
             ->where('created_at', '>=', now()->subHours(2))
             ->latest();
 
@@ -675,6 +683,7 @@ class CheckoutPaymentRecoveryService
         ?Order $order = null
     ): JsonResponse {
         $payload = [
+            'message' => $message,
             'errors' => [[
                 'code' => $code,
                 'message' => $message,

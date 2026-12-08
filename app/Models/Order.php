@@ -7,8 +7,10 @@ use App\CentralLogics\Helpers;
 use Carbon\Carbon;
 use App\Scopes\ZoneScope;
 use App\Traits\Model\DemoMaskableTrait;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Support\Facades\Schema;
 use App\Traits\Report\ReportFilterTrait;
 use Modules\TaxModule\Entities\OrderTax;
 use App\Traits\Model\HasStorageTrait;
@@ -213,6 +215,16 @@ class Order extends Model
     public function payments()
     {
         return $this->hasMany(OrderPayment::class);
+    }
+
+    public function scopeWithoutClosedCheckoutReservation(Builder $query): Builder
+    {
+        if (!Schema::hasTable('checkout_stock_reservations')) {
+            return $query;
+        }
+
+        return $query->whereNotExists(CheckoutStockReservation::query()
+            ->selectRaw('1')->whereColumn('order_id', 'orders.id')->closedForPayment());
     }
 
     public function delivery_man()

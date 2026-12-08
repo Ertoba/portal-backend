@@ -110,6 +110,7 @@ class KeepzGatewayLifecycleService
         }
 
         if (in_array($status, self::ACTIVE_STATUSES, true)) {
+            $this->clearObsoleteAbsentMarker($payment);
             return $this->result('active', $status, null, $payload);
         }
 
@@ -253,15 +254,13 @@ class KeepzGatewayLifecycleService
 
             $metadata = $this->metadata($locked);
             $receipt = $metadata['keepz_recovery_terminal_payload'] ?? null;
-            $receiptStatus = is_array($receipt) ? ($receipt['status'] ?? $receipt['orderStatus'] ?? null) : null;
-            // A canceled order can disappear from Keepz's status endpoint.
-            // Only reuse a recorded cancellation receipt for this exact attempt.
+            $receiptStatus = is_array($receipt) ? $this->unpaidTerminalStatus($receipt['status'] ?? $receipt['orderStatus'] ?? null) : null;
+            // Only reuse terminal evidence that Keepz previously returned for this attempt.
             if (!empty($metadata['keepz_recovery_terminal_at'])
-                && in_array($metadata['keepz_recovery_terminal_status'] ?? null, ['canceled', 'cancelled'], true)
-                && is_string($receiptStatus)
-                && in_array($this->normalizeStatus($receiptStatus), ['canceled', 'cancelled'], true)
+                && $receiptStatus !== null
+                && $receiptStatus === $this->unpaidTerminalStatus($metadata['keepz_recovery_terminal_status'] ?? null)
                 && KeepzStatusIdentity::matches((string) $locked->id, $receipt)) {
-                return $this->result('terminal', 'canceled', null, $receipt);
+                return $this->result('terminal', $receiptStatus, null, $receipt);
             }
 
             $handledAt = now()->toIso8601String();
@@ -272,6 +271,30 @@ class KeepzGatewayLifecycleService
             $this->storeMetadata($locked, $metadata);
 
             return $this->result('absent', 'not_found', 'provider_order_absent', $payload);
+        }, 3);
+    }
+
+    private function clearObsoleteAbsentMarker(PaymentRequest $payment): void
+    {
+        if (($this->metadata($payment)['keepz_failure_status'] ?? null) !== 'provider_order_absent') {
+            return;
+        }
+
+        DB::transaction(function () use ($payment): void {
+            $locked = PaymentRequest::query()->whereKey($payment->id)->lockForUpdate()->first();
+            if (!$locked || (bool) $locked->is_paid || $locked->transaction_id !== null
+                || KeepzAttemptState::reviewRequired($locked)) {
+                return;
+            }
+
+            $metadata = $this->metadata($locked);
+            if (($metadata['keepz_failure_status'] ?? null) !== 'provider_order_absent'
+                || empty($metadata['keepz_order_url_received']) || !empty($metadata['keepz_recovery_terminal_at'])) {
+                return;
+            }
+
+            unset($metadata['keepz_failure_status'], $metadata['keepz_failure_handled']);
+            $this->storeMetadata($locked, $metadata);
         }, 3);
     }
 
@@ -597,6 +620,16 @@ class KeepzGatewayLifecycleService
             return null;
         }
         return strtolower(str_replace([' ', '-'], '_', trim($status)));
+    }
+
+    private function unpaidTerminalStatus(mixed $status): ?string
+    {
+        return match (is_string($status) ? $this->normalizeStatus($status) : null) {
+            'canceled', 'cancelled' => 'canceled',
+            'failed', 'failure' => 'failed',
+            'expired' => 'expired',
+            default => null,
+        };
     }
 
     private function baseUrl(): string

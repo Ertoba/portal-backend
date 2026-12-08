@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
 class CheckoutStockReservation extends Model
@@ -17,4 +18,14 @@ class CheckoutStockReservation extends Model
         'attempts' => 'integer',
         'cart_snapshot' => 'array',
     ];
+
+    public function scopeClosedForPayment(Builder $query): Builder
+    {
+        return $query->where(function (Builder $reservation): void {
+            $reservation->where('status', '!=', 'reserved')
+                ->orWhereNotNull('restored_at')
+                ->orWhereNotNull('cancel_requested_at')
+                ->orWhere('expires_at', '<=', now());
+        });
+    }
 }

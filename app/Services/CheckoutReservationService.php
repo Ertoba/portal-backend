@@ -66,14 +66,8 @@ class CheckoutReservationService
             || (float) $order->order_amount - (float) ($order->partially_paid_amount ?? 0) <= 0) {
             return false;
         }
-        if (! $this->available()) {
-            return true; // Older fixtures/releases without the additive table.
-        }
-        $reservation = CheckoutStockReservation::where('order_id', $order->id)->first();
-
-        return ! $reservation || ($reservation->status === 'reserved'
-            && $reservation->restored_at === null && $reservation->cancel_requested_at === null
-            && $reservation->expires_at->isFuture());
+        return ! $this->available()
+            || ! CheckoutStockReservation::where('order_id', $order->id)->closedForPayment()->exists();
     }
 
     /** Called by a verified paid finalizer under its order-first transaction. */
@@ -174,6 +168,9 @@ class CheckoutReservationService
                 return ['result' => $this->result($locked, 'paid', 'payment_confirmed')];
             }
             if ($reservation->status === 'reconciling' && $reservation->lease_expires_at?->isFuture()) {
+                if (!$expiry && $reservation->cancel_requested_at === null) {
+                    $reservation->forceFill(['cancel_requested_at' => now()])->saveOrFail();
+                }
                 return ['result' => $this->result($locked, 'unknown', 'reconciliation_busy')];
             }
             $token = (string) Str::uuid();
@@ -237,11 +234,18 @@ class CheckoutReservationService
             }
             try {
                 $inspection = $this->gateway->inspect($payment);
-                if (($inspection['state'] ?? '') === 'active') {
+                $state = $inspection['state'] ?? null;
+                // A customer-requested cancellation can also ask Keepz directly for a
+                // receipt when a previously issued checkout URL disappears from status.
+                if ($state === 'active' || ($state === 'absent'
+                    && $claim['reservation']->cancel_requested_at !== null
+                    && !empty($metadata['keepz_order_url_received'])
+                    && empty($metadata['keepz_creation_unknown']))) {
                     $inspection = $this->gateway->cancel($payment);
+                    $cancelState = $inspection['state'] ?? null;
                     // A successful DELETE must still be followed by status;
                     // network uncertainty and 6006 are never cancellation proof.
-                    if (($inspection['state'] ?? '') !== 'paid') {
+                    if ($cancelState !== 'paid' && ($state === 'active' || $cancelState === 'terminal')) {
                         $inspection = $this->gateway->inspect($payment->fresh() ?? $payment);
                     }
                 }

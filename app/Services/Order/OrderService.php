@@ -213,7 +213,8 @@ class OrderService extends BaseService
     public function findUnpaid(array $filters = []): ?Order
     {
         $order = $filters['order_id']
-            ? $this->byIdQuery($filters['order_id'])->where('user_id', $filters['user_id'] ?? null)->first()
+            ? $this->byIdQuery($filters['order_id'])->where('user_id', $filters['user_id'] ?? null)
+                ->withoutClosedCheckoutReservation()->first()
             : $this->findLatestUnpaid($filters['user_id'] ?? null);
 
         return $order ? $this->loadPaymentContext($order) : null;
@@ -1812,6 +1813,7 @@ class OrderService extends BaseService
     private function findLatestUnpaid(mixed $userId): ?Order
     {
         return Order::where('user_id', $userId)
+            ->withoutClosedCheckoutReservation()
             ->where('created_at', '>=', now()->subMonths(self::UNPAID_WINDOW_MONTHS))
             ->whereIn('order_status', self::UNPAID_STATUSES)
             ->whereNotIn('payment_method', self::SETTLED_METHODS)
@@ -1828,7 +1830,7 @@ class OrderService extends BaseService
                         $digital->whereNotIn('payment_method', [...self::SETTLED_METHODS, 'partial_payment', 'offline_payment']);
                     });
             })
-            ->first();
+            ->latest('orders.created_at')->orderByDesc('orders.id')->first();
     }
 
     private function loadPaymentContext(Order $order): Order

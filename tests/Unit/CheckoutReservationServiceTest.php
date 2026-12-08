@@ -339,6 +339,46 @@ final class CheckoutReservationServiceTest extends TestCase
         $this->assertSame(1, $item->fresh()->stock);
     }
 
+    public function test_owner_cancel_of_issued_missing_session_requires_exact_keepz_receipt(): void
+    {
+        $gateway = $this->gatewayWithMockedTransport();
+        $service = new CheckoutReservationService($gateway);
+        foreach ([true, false] as $hasReceipt) {
+            [$order, $item] = $this->stockOrder();
+            $payment = $this->payment($order, $hasReceipt ? 'matching' : 'missing', [
+                'additional_data' => json_encode(['keepz_order_url_received' => true]),
+            ]);
+            $gateway->shouldReceive('sendEncryptedRequest')->with('GET', '/api/integrator/order/status', Mockery::any())
+                ->times(3)->ordered()->andReturn(['statusCode' => 6005]);
+            $gateway->shouldReceive('sendEncryptedRequest')->with('DELETE', '/api/integrator/order/cancel', Mockery::any())
+                ->once()->ordered()->andReturn($hasReceipt
+                    ? ['status' => 'CANCELLED', 'integratorOrderId' => $payment->id]
+                    : ['statusCode' => 6006]);
+            $gateway->shouldReceive('sendEncryptedRequest')->with('GET', '/api/integrator/order/status', Mockery::any())
+                ->times(3)->ordered()->andReturn(['statusCode' => 6005]);
+
+            $this->assertSame($hasReceipt ? 'canceled' : 'unknown', $service->cancel($order)['state']);
+            $this->assertSame($hasReceipt ? 1 : 0, $item->fresh()->stock);
+        }
+    }
+
+    public function test_active_keepz_status_allows_an_issued_session_to_recover_after_not_found(): void
+    {
+        [$order] = $this->stockOrder();
+        $payment = $this->payment($order, 'temporary-absence', [
+            'additional_data' => json_encode(['keepz_order_url_received' => true]),
+        ]);
+        $gateway = $this->gatewayWithMockedTransport();
+        $gateway->shouldReceive('sendEncryptedRequest')->with('GET', '/api/integrator/order/status', Mockery::any())
+            ->times(3)->ordered()->andReturn(['statusCode' => 6005]);
+        $gateway->shouldReceive('sendEncryptedRequest')->with('GET', '/api/integrator/order/status', Mockery::any())
+            ->once()->ordered()->andReturn(['status' => 'INITIAL', 'integratorOrderId' => $payment->id]);
+
+        $this->assertSame('absent', $gateway->inspect($payment)['state']);
+        $this->assertSame('active', $gateway->inspect($payment->fresh())['state']);
+        $this->assertArrayNotHasKey('keepz_failure_handled', json_decode($payment->fresh()->additional_data, true));
+    }
+
     public function test_keepz_not_found_requires_a_stored_cancellation_receipt_for_the_same_attempt(): void
     {
         $gateway = $this->gatewayWithMockedTransport();
