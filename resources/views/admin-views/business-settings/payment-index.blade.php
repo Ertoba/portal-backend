@@ -218,7 +218,13 @@
                                                 @php($additional_data = $payment['additional_data'] != null ? json_decode($payment['additional_data']) : [])
                                                 <div class="p-20 bg-light rounded mb-20">
                                                     <div class="mb-30">
-                                                        <h4 class="mb-1">{{ translate('Choose Logo') }} <span class="text-danger">*</span> </h4>
+                                                        <h4 class="mb-1">{{ translate('Choose Logo') }}
+                                                            @if ($payment->key_name === 'keepz')
+                                                                <small class="text-muted">({{ translate('Optional') }})</small>
+                                                            @else
+                                                                <span class="text-danger">*</span>
+                                                            @endif
+                                                        </h4>
                                                         <p class="mb-0 fs-12 gray-dark">
                                                             {{translate('It will show in website & app.')}} 
                                                         </p>
@@ -228,7 +234,7 @@
                                                             'id' => 'image-input-'.$payment->key_name,
                                                             'name' => 'gateway_image',
                                                             'ratio' => '3:1',
-                                                            'isRequired' => true,
+                                                            'isRequired' => $payment->key_name !== 'keepz',
                                                             'existingImage' => isset($additional_data->gateway_image) ? \App\CentralLogics\Helpers::get_full_url('payment_modules/gateway_image/', $additional_data->gateway_image, $additional_data->storage ?? 'public', 'upload_image') : null,
                                                             'imageExtension' => IMAGE_EXTENSION,
                                                             'imageFormat' => IMAGE_FORMAT,

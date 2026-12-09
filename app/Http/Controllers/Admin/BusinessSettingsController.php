@@ -113,7 +113,7 @@ class BusinessSettingsController extends Controller
 
         case 'payment':
             $digital_payment_methods_count = Setting::whereIn('settings_type', ['payment_config'])
-                ->whereIn('key_name', ['ssl_commerz', 'paypal', 'stripe', 'razor_pay', 'senang_pay', 'paytabs', 'paystack', 'paymob_accept', 'paytm', 'flutterwave', 'liqpay', 'bkash', 'mercadopago'])
+                ->whereIn('key_name', ['ssl_commerz', 'paypal', 'stripe', 'razor_pay', 'senang_pay', 'paytabs', 'paystack', 'paymob_accept', 'paytm', 'flutterwave', 'liqpay', 'bkash', 'mercadopago', 'keepz'])
                 ->where('is_active', 1)
                 ->count();
             $offline_payment_methods_count = \App\Models\OfflinePaymentMethod::where('status', 1)->count();
@@ -664,7 +664,7 @@ class BusinessSettingsController extends Controller
             }
         }
         $data_values = Setting::whereIn('settings_type', ['payment_config'])
-            ->whereIn('key_name', ['ssl_commerz', 'paypal', 'stripe', 'razor_pay', 'senang_pay', 'paytabs', 'paystack', 'paymob_accept', 'paytm', 'flutterwave', 'liqpay', 'bkash', 'mercadopago'])
+            ->whereIn('key_name', ['ssl_commerz', 'paypal', 'stripe', 'razor_pay', 'senang_pay', 'paytabs', 'paystack', 'paymob_accept', 'paytm', 'flutterwave', 'liqpay', 'bkash', 'mercadopago', 'keepz'])
             ->when($request->has('search'), function ($query) use ($request) {
                 $query->where('key_name', 'like', "%{$request->search}%");
             })
@@ -733,7 +733,7 @@ class BusinessSettingsController extends Controller
         $request['status'] = $request->status ?? 0;
 
         $validation = [
-            'gateway' => 'required|in:ssl_commerz,paypal,stripe,razor_pay,senang_pay,paytabs,paystack,paymob_accept,paytm,flutterwave,liqpay,bkash,mercadopago',
+            'gateway' => 'required|in:ssl_commerz,paypal,stripe,razor_pay,senang_pay,paytabs,paystack,paymob_accept,paytm,flutterwave,liqpay,bkash,mercadopago,keepz',
             'mode' => 'required|in:live,test',
         ];
 
@@ -742,6 +742,9 @@ class BusinessSettingsController extends Controller
         $validator_image_rule = 'required';
 
         if ($additional_data_image != null && isset($additional_data_image->gateway_image)) {
+            $validator_image_rule = 'nullable';
+        }
+        if ($request['gateway'] === 'keepz') {
             $validator_image_rule = 'nullable';
         }
 
@@ -914,6 +917,27 @@ class BusinessSettingsController extends Controller
                 'app_secret.required_if' => translate('App secret is required when payment status is ON'),
                 'username.required_if' => translate('Username is required when payment status is ON'),
                 'password.required_if' => translate('Password is required when payment status is ON'),
+            ];
+        } elseif ($request['gateway'] == 'keepz') {
+            $additional_data = [
+                'gateway_image' => ImageFile::rules($validator_image_rule),
+                'status' => 'required|in:1,0',
+                'identifier' => 'required_if:status,1',
+                'integrator_id' => 'required_if:status,1',
+                'receiver_id' => 'required_if:status,1',
+                'receiver_type' => 'required_if:status,1',
+                'keepz_public_key' => 'required_if:status,1',
+                'integrator_private_key' => 'required_if:status,1',
+                'split_status' => 'nullable|in:0,1',
+                'split_fallback_to_main_receiver' => 'nullable|in:0,1',
+            ];
+            $validation_messages = [
+                'identifier.required_if' => translate('Keepz identifier is required when payment status is ON'),
+                'integrator_id.required_if' => translate('Keepz integrator ID is required when payment status is ON'),
+                'receiver_id.required_if' => translate('Keepz receiver ID is required when payment status is ON'),
+                'receiver_type.required_if' => translate('Keepz receiver type is required when payment status is ON'),
+                'keepz_public_key.required_if' => translate('Keepz public key is required when payment status is ON'),
+                'integrator_private_key.required_if' => translate('Keepz private key is required when payment status is ON'),
             ];
         }
 
@@ -6998,13 +7022,20 @@ class BusinessSettingsController extends Controller
                 return back();
             }
 
-            if (empty($additional_data['gateway_title']) || empty($additional_data['gateway_image'])) {
+            if (empty($additional_data['gateway_title']) || ($request['gateway'] !== 'keepz' && empty($additional_data['gateway_image']))) {
                 Toastr::error(translate('messages.Please fill all required fields in setup first'));
                 return back();
             }
 
-            foreach ($live_values as $key => $value) {
-                if ($key != 'mode' && $key != 'status' && $key != 'gateway' && empty($value)) {
+            $requiredKeepzValues = ['identifier', 'integrator_id', 'receiver_id', 'receiver_type', 'keepz_public_key', 'integrator_private_key'];
+            $requiredValues = $request['gateway'] === 'keepz' ? $requiredKeepzValues : array_keys($live_values);
+
+            foreach ($requiredValues as $key) {
+                $value = $live_values[$key] ?? null;
+                if ($request['gateway'] !== 'keepz' && in_array($key, ['mode', 'status', 'gateway'], true)) {
+                    continue;
+                }
+                if (empty($value)) {
                     Toastr::error(translate('messages.Please fill all required fields in setup first'));
                     return back();
                 }

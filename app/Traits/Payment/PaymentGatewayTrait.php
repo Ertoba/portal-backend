@@ -134,6 +134,11 @@ trait PaymentGatewayTrait
                 "BYN" => "Belarusian Ruble",
                 "KZT" => "Kazakhstani Tenge"
             ],
+            "keepz" => [
+                "GEL" => "Georgian Lari",
+                "USD" => "United States Dollar",
+                "EUR" => "Euro"
+            ],
             "maxicash" => [
                 "PHP" => "Philippine Peso",
                 "USD" => "United States Dollar",

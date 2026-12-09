@@ -19,12 +19,14 @@
             '2factor' => ['label' => '2Factor', 'hint' => translate('Copy the API key from your provider account.'), 'link' => 'https://2factor.in/'],
             'msg91' => ['label' => 'MSG91', 'hint' => translate('Auth key and template ID come from the provider panel.'), 'link' => 'https://control.msg91.com/'],
             'alphanet_sms' => ['label' => 'AlphaNet SMS', 'hint' => translate('Provided by your AlphaNet SMS account manager.'), 'link' => null],
+            'ubill_ge' => ['label' => 'uBill', 'hint' => translate('Use the API key and brand ID from your uBill account.'), 'link' => 'https://ubill.ge/en/api-docs'],
         ];
 
         $field_labels = [
             'sid' => 'Account SID',
             'messaging_service_sid' => 'Messaging Service SID',
             'template_id' => 'Template ID',
+            'brand_id' => 'Brand ID',
         ];
 
         $field_hints = [

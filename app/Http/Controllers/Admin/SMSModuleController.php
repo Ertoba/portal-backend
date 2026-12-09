@@ -26,7 +26,7 @@ class SMSModuleController extends Controller
                 }
             }
         }
-        $data_values=  Setting::where('settings_type','sms_config')->whereIn('key_name', ['twilio','nexmo','2factor','msg91','alphanet_sms'])->orderByDesc('is_active')->get() ?? [];
+        $data_values=  Setting::where('settings_type','sms_config')->whereIn('key_name', ['ubill_ge','twilio','nexmo','2factor','msg91','alphanet_sms'])->orderByDesc('is_active')->get() ?? [];
         return view('admin-views.business-settings.sms-index',compact('data_values','published_status','payment_url'));
     }
 
@@ -82,10 +82,18 @@ class SMSModuleController extends Controller
                 'sender_id' =>$request['sender_id'] ?? null,
                 'otp_template' =>$request['otp_template'],
             ];
+        } elseif ($module === 'ubill_ge') {
+            $additional_data = [
+                'status' => $request['status'],
+                'api_key' => $request['api_key'],
+                'brand_id' => $request['brand_id'],
+                'otp_template' => $request['otp_template'],
+            ];
         }
 
+        $is_active = (int) $request->input('status', 0) === 1;
         $data= ['gateway' => $module ,
-        'mode' =>  isset($request['status']) == 1  ?  'live': 'test'
+        'mode' =>  $is_active ?  'live': 'test'
         ];
 
     $credentials= json_encode(array_merge($data, $additional_data));
@@ -94,12 +102,12 @@ class SMSModuleController extends Controller
         'live_values' => $credentials,
         'test_values' => $credentials,
         'settings_type' => 'sms_config',
-        'mode' => isset($request['status']) == 1  ?  'live': 'test',
-        'is_active' => isset($request['status']) == 1  ?  1: 0 ,
+        'mode' => $is_active ? 'live' : 'test',
+        'is_active' => $is_active ? 1 : 0,
     ]);
 
-    if ($request['status'] == 1) {
-        foreach (['twilio','nexmo','2factor','msg91','alphanet_sms'] as $gateway) {
+    if ($is_active) {
+        foreach (['ubill_ge','twilio','nexmo','2factor','msg91','alphanet_sms'] as $gateway) {
             if ($module != $gateway) {
                 $keep = Setting::where(['key_name' => $gateway, 'settings_type' => 'sms_config'])->first();
                 if (isset($keep)) {
