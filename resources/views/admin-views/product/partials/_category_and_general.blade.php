@@ -248,8 +248,13 @@
                                         <label class="input-label text-capitalize"
                                             for="unit">{{ translate('Unit') }}</label>
                                         <select name="unit" id="unit"
-                                            data-placeholder="{{ translate('messages.Select unit') }}"
+                                            @if (Config::get('module.current_module_type') !== 'ecommerce')
+                                                data-placeholder="{{ translate('messages.Select unit') }}"
+                                            @endif
                                             class="form-control js-select2-custom">
+                                            @if (Config::get('module.current_module_type') === 'ecommerce')
+                                                <option value="" @selected(empty($product?->unit_id))>{{ translate('Not applicable') }}</option>
+                                            @endif
                                             @foreach (\App\CentralLogics\Helpers::cached_list(\App\Models\Unit::class) as $unit)
                                                 <option value="{{ $unit->id }}"
                                                     {{ isset($product) && $unit->id == $product->unit_id ? 'selected' : '' }}>
