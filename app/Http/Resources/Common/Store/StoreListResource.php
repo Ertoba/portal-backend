@@ -77,6 +77,10 @@ class StoreListResource extends BaseResource
         [$minDelivery, $maxDelivery] = $this->deliveryParts($store->delivery_time);
         $categories = $this->categoryData();
 
+        $hasCustomerLocation = $this->options['has_customer_location'] ?? true;
+        // Keep the numeric legacy field for older apps; never present the SQL (0, 0) fallback as a measured distance.
+        $distance = $hasCustomerLocation ? (float) ($store->distance ?? 0) : 0.0;
+
         $row = [
             'id' => (int) $store->id,
             'name' => $store->name,
@@ -93,12 +97,10 @@ class StoreListResource extends BaseResource
             'delivery_time' => $store->delivery_time,
             'min_delivery_time' => $minDelivery,
             'max_delivery_time' => $maxDelivery,
-            // `stores.distance` is METRES, straight from ST_Distance_Sphere, and stays as it was.
-            'distance' => (float) ($store->distance ?? 0),
-            // §3.4 — `distance_km` is unchanged and `distance_mi` and `distance_label` join it
-            // (additive, N9). Both units are always emitted whatever `distance_unit` says, so a
-            // client picks by what /config told it; only `distance_label` follows the setting.
-            ...app(DistanceService::class)->keysFromMetres($store->distance ?? 0),
+            'distance' => $distance,
+            ...($hasCustomerLocation
+                ? app(DistanceService::class)->keysFromMetres($distance)
+                : ['distance_km' => null, 'distance_mi' => null, 'distance_label' => null]),
             'open' => (int) ($store->open ?? 0),
             'current_opening_time' => Helpers::getNextOpeningTime($store->schedules) ?? 'closed',
             'active' => (int) $store->active,

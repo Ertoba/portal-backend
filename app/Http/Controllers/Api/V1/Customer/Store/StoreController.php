@@ -12,6 +12,7 @@ use App\Services\Customer\PersonalizationService;
 use App\Services\Item\ItemService;
 use App\Services\Item\ReviewService;
 use App\Services\Store\StoreService;
+use App\Support\StoreListCoordinates;
 use App\Traits\Api\ModuleDelegationTrait;
 use App\Traits\Api\CachesApiPayloadTrait;
 use App\Traits\Api\StoreItemFiltersTrait;
@@ -365,6 +366,7 @@ class StoreController extends BaseApiController
         $stores = $this->storeService->loadListRelations($stores);
 
         return StoreListResource::renderList($stores, $options + [
+            'has_customer_location' => StoreListCoordinates::fromHeaders($request->header('latitude'), $request->header('longitude')) !== null,
             'advertised_store_ids' => $this->storeService->advertisedIdsFor($stores, $request->header('zoneId')),
         ]);
     }

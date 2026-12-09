@@ -2,6 +2,7 @@
 
 namespace App\Traits\Api;
 
+use App\Support\StoreListCoordinates;
 use App\Traits\Item\ItemFilterTrait;
 use Illuminate\Http\Request;
 
@@ -15,10 +16,12 @@ trait StoreListFiltersTrait
         $filter = $request->query('filter', '');
         $filter = $filter ? (is_array($filter) ? $filter : str_getcsv(trim($filter, '[]'), ',')) : '';
 
+        $coordinates = StoreListCoordinates::fromHeaders($request->header('latitude'), $request->header('longitude'));
+
         return [
             'zone_id' => $request->header('zoneId'),
-            'longitude' => is_numeric($request->header('longitude')) ? (float) $request->header('longitude') : 0.0,
-            'latitude' => is_numeric($request->header('latitude')) ? (float) $request->header('latitude') : 0.0,
+            'longitude' => $coordinates['longitude'] ?? null,
+            'latitude' => $coordinates['latitude'] ?? null,
             'module_id' => $this->headerModuleId($request),
             'type' => $request->query('type', 'all'),
             'store_type' => $request->query('store_type', 'all'),
