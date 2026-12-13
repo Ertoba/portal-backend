@@ -36,6 +36,7 @@ final class CheckoutPaymentRecoveryStatusTest extends TestCase
             $table->unsignedBigInteger('attribute_id')->default(1001);
             $table->string('payment_method')->default('keepz');
             $table->boolean('is_paid')->default(false);
+            $table->text('additional_data')->nullable();
             $table->timestamps();
         });
         DB::table('orders')->insert(['id' => 1001, 'user_id' => 11]);
@@ -99,6 +100,58 @@ final class CheckoutPaymentRecoveryStatusTest extends TestCase
         $this->assertSame(1001, $response->getData(true)['order_id']);
         $this->assertSame('canceled', $response->getData(true)['order_status']);
         $this->assertSame('unpaid', $response->getData(true)['payment_status']);
+    }
+
+    public function test_fresh_creation_is_not_inspected(): void
+    {
+        $this->setCreationStarted(30);
+        $result = $this->service()->status($this->request(), 1001);
+        $this->assertSame(409, $result->getStatusCode());
+        $this->assertSame('creation_inflight', $result->getData(true)['provider_error']);
+    }
+
+    public function test_stale_creation_checks_the_same_attempt_and_exposes_an_explicit_retry_only_for_initial(): void
+    {
+        DB::table('orders')->where('id', 1001)->update(['order_status' => 'pending']);
+        $this->setCreationStarted(181);
+        $result = $this->service(['state' => 'active', 'provider_status' => 'initial'])->status($this->request(), 1001);
+        $this->assertSame(200, $result->getStatusCode());
+        $this->assertSame('creation_interrupted', $result->getData(true)['provider_error']);
+        $metadata = json_decode(DB::table('payment_requests')->value('additional_data'), true);
+        $this->assertFalse($metadata['keepz_creation_inflight']);
+        $this->assertTrue($metadata['keepz_creation_unknown']);
+        $this->assertSame('original-nonce', $metadata['keepz_creation_nonce']);
+        $this->assertSame(1, DB::table('payment_requests')->count());
+        $processing = $this->service(['state' => 'active', 'provider_status' => 'processing'])->status($this->request(), 1001);
+        $this->assertNull($processing->getData(true)['provider_error']);
+    }
+
+    public function test_retry_does_not_cancel_an_interrupted_attempt_that_moved_to_processing(): void
+    {
+        DB::table('orders')->where('id', 1001)->update(['order_status' => 'pending']);
+        $this->setCreationStarted(181);
+        $service = $this->service(['state' => 'active', 'provider_status' => 'processing']);
+        $result = $service->prepareRetry($this->request(), 1001);
+        $this->assertSame(409, $result->getStatusCode());
+        $this->assertSame(1, DB::table('payment_requests')->count());
+    }
+
+    public function test_stale_creation_without_provider_evidence_does_not_enable_retry(): void
+    {
+        $this->setCreationStarted(181);
+        $result = $this->service(['state' => 'absent', 'provider_status' => 'not_found'])->status($this->request(), 1001);
+        $this->assertSame(409, $result->getStatusCode());
+        $this->assertSame('creation_unverified', $result->getData(true)['provider_error']);
+        $this->assertSame(1, DB::table('payment_requests')->count());
+    }
+
+    private function setCreationStarted(int $secondsAgo): void
+    {
+        DB::table('payment_requests')->update(['additional_data' => json_encode([
+            'keepz_creation_inflight' => true,
+            'keepz_creation_started_at' => now()->subSeconds($secondsAgo)->toIso8601String(),
+            'keepz_creation_nonce' => 'original-nonce',
+        ])]);
     }
 
     public function test_paid_order_wins_without_another_provider_call(): void

@@ -434,8 +434,7 @@ class CheckoutPaymentRecoveryService
             if (KeepzAttemptState::reviewRequired($payment)) {
                 return ['state' => 'review', 'provider_status' => null, 'error' => 'settlement_requires_review'];
             }
-            $metadata = json_decode($payment->additional_data ?: '{}', true);
-            if (!empty($metadata['keepz_creation_inflight'])) {
+            if (!KeepzAttemptState::allowProviderInspection($payment)) {
                 $blockingResult ??= ['state' => $cancelActive ? 'blocked' : 'unknown', 'provider_status' => null, 'error' => 'creation_inflight'];
                 continue;
             }
@@ -466,7 +465,17 @@ class CheckoutPaymentRecoveryService
                     if ($activeResult !== null) {
                         $blockingResult ??= ['state' => 'unknown', 'provider_status' => null, 'error' => 'multiple_active_attempts'];
                     }
+                    if ($providerStatus === 'initial' && KeepzAttemptState::creationWasInterrupted($payment)) {
+                        $inspection['error'] = 'creation_interrupted';
+                    }
                     $activeResult = $inspection;
+                    continue;
+                }
+
+                if (KeepzAttemptState::creationWasInterrupted($payment) && $providerStatus !== 'initial') {
+                    // A retry offered for an unstarted hosted flow must not
+                    // interrupt a payment that moved to processing in the meantime.
+                    $blockingResult ??= ['state' => 'blocked', 'provider_status' => $providerStatus ?: null, 'error' => 'payment_in_progress'];
                     continue;
                 }
 

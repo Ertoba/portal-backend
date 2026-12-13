@@ -122,7 +122,8 @@ class KeepzPaymentController extends Controller
                 return response()->json(['state' => 'unknown'], 409);
             }
             $metadata = $this->getPaymentMetadata($locked);
-            if ($started && ($metadata['keepz_creation_nonce'] ?? null) === $nonce) {
+            $interrupted = $started && !empty($metadata['keepz_creation_interrupted_at']);
+            if ($started && !$interrupted && ($metadata['keepz_creation_nonce'] ?? null) === $nonce) {
                 $metadata['keepz_creation_inflight'] = false;
                 $metadata['keepz_creation_unknown'] = empty($metadata['keepz_order_url_received'])
                     && !KeepzAttemptState::verifiedTerminal($locked) && !(bool) $locked->is_paid;
@@ -134,6 +135,9 @@ class KeepzPaymentController extends Controller
             }
             if ($order && !app(CheckoutReservationService::class)->allowsPaymentCreation($order)) {
                 return response()->json(['state' => 'blocked', 'message' => 'This checkout requires reconciliation.'], 409);
+            }
+            if ($interrupted) {
+                return response()->json(['state' => 'unknown', 'message' => 'The existing payment requires verification.'], 409);
             }
             return $response;
         }, 1);
@@ -1358,6 +1362,12 @@ class KeepzPaymentController extends Controller
             }
             $existing = $this->getPaymentMetadata($current);
             $merged = array_replace($existing, $metadata);
+            if (!empty($existing['keepz_creation_interrupted_at'])) {
+                // A late create worker may still have a snapshot marked in-flight.
+                $merged['keepz_creation_inflight'] = false;
+                $merged['keepz_creation_unknown'] = true;
+                $merged['keepz_creation_interrupted_at'] = $existing['keepz_creation_interrupted_at'];
+            }
             foreach (['keepz_paid_at', 'keepz_recovery_paid_at', 'keepz_failure_handled', 'keepz_failure_status', 'keepz_recovery_terminal_at', 'keepz_settlement_review_required'] as $key) {
                 if (!empty($existing[$key])) {
                     $merged[$key] = $existing[$key];

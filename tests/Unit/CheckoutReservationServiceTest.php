@@ -440,6 +440,27 @@ final class CheckoutReservationServiceTest extends TestCase
         $this->assertSame(0, $item->fresh()->stock);
     }
 
+    public function test_expired_creation_only_releases_stock_after_provider_verifies_terminal(): void
+    {
+        foreach ([
+            ['state' => 'absent', 'provider_status' => 'not_found'],
+            ['state' => 'terminal', 'provider_status' => 'expired'],
+        ] as $index => $inspection) {
+            [$order, $item] = $this->stockOrder();
+            $payment = $this->payment($order, 'expired-creation-'.$index, ['additional_data' => json_encode([
+                'keepz_creation_inflight' => true,
+                'keepz_creation_started_at' => now()->subMinutes(4)->toIso8601String(),
+            ])]);
+            $this->gateway->shouldReceive('inspect')->once()
+                ->withArgs(fn (PaymentRequest $attempt) => $attempt->id === $payment->id)
+                ->andReturn($inspection);
+            $this->gateway->shouldNotReceive('cancel');
+            $this->assertSame($index ? 'canceled' : 'unknown', $this->service->cancel($order)['state']);
+            $this->assertSame($index, (int) $item->fresh()->stock);
+            $this->assertTrue(json_decode($payment->fresh()->additional_data, true)['keepz_creation_unknown']);
+        }
+    }
+
     public function test_new_unstarted_durable_attempt_and_empty_new_order_can_be_revoked(): void
     {
         foreach ([false, true] as $prepared) {

@@ -6,6 +6,7 @@ use App\CentralLogics\Helpers;
 use Exception;
 use App\Models\Setting;
 use App\Models\PaymentRequest;
+use App\Support\Payment\PaymentReturnUrl;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Routing\Redirector;
 use Illuminate\Support\Facades\DB;
@@ -80,7 +81,7 @@ trait  Processor
         $payment_info = PaymentRequest::find($payment_info->id);
         $token_string = 'payment_method=' . $payment_info->payment_method . '&&attribute_id=' . $payment_info->attribute_id . '&&transaction_reference=' . $payment_info->transaction_id;
         if (in_array($payment_info->payment_platform, ['web', 'app']) && $payment_info['external_redirect_link'] != null) {
-            return redirect($payment_info['external_redirect_link'] . '?flag=' . $payment_flag . '&&token=' . base64_encode($token_string));
+            return redirect(PaymentReturnUrl::withResult($payment_info['external_redirect_link'], $payment_flag, base64_encode($token_string)));
         }
         return redirect()->route('payment-' . $payment_flag, ['token' => base64_encode($token_string)]);
     }

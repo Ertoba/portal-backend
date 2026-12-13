@@ -211,12 +211,12 @@ class CheckoutReservationService
                 $reason = 'foreign_gateway_attempt';
                 break;
             }
-            $metadata = json_decode($payment->additional_data ?? '[]', true);
-            $metadata = is_array($metadata) ? $metadata : [];
-            if (! empty($metadata['keepz_creation_inflight'])) {
+            if (!KeepzAttemptState::allowProviderInspection($payment)) {
                 $reason = 'provider_creation_inflight';
                 break;
             }
+            $metadata = json_decode($payment->additional_data ?? '[]', true);
+            $metadata = is_array($metadata) ? $metadata : [];
             if (KeepzAttemptState::reviewRequired($payment)) {
                 $reason = 'payment_requires_review';
                 break;

@@ -4,6 +4,7 @@ namespace Tests\Unit;
 
 use App\Models\Order;
 use App\Support\Payment\KeepzWebUrls;
+use App\Support\Payment\PaymentReturnUrl;
 use App\Support\Payment\WebCheckoutAccess;
 use Illuminate\Http\Request;
 use Tests\TestCase;
@@ -89,6 +90,20 @@ final class KeepzWebCheckoutAccessTest extends TestCase
         $this->assertSame('https://mili.ge/checkout?keepz_order=1001', KeepzWebUrls::returnUrl(null, 1001));
         foreach (['https://evil.test/checkout?keepz_order=1001','//mili.ge/checkout?keepz_order=1001','https://mili.ge/checkout?keepz_order=1002','https://mili.ge/checkout?keepz_order=1001&next=https://evil.test','https://mili.ge/profile?keepz_order=1001','https://mili.ge/checkout?keepz_order=1001#success'] as $url) {
             $this->assertNull(KeepzWebUrls::returnUrl($url, 1001), $url);
+        }
+    }
+
+    public function test_payment_result_preserves_web_and_mobile_return_references(): void
+    {
+        foreach ([
+            'https://mili.ge/checkout?keepz_order=1001' => ['keepz_order' => '1001'],
+            'mili-customer://payment-return/order?id=1001&create_account=false' => ['id' => '1001', 'create_account' => 'false'],
+            'https://mili.ge/payment#receipt' => [],
+        ] as $return => $reference) {
+            $redirect = PaymentReturnUrl::withResult($return, 'success', 'a+b/c=');
+            parse_str(parse_url($redirect, PHP_URL_QUERY), $query);
+            $this->assertSame($reference + ['flag' => 'success', 'token' => 'a+b/c='], $query);
+            $this->assertSame(parse_url($return, PHP_URL_FRAGMENT), parse_url($redirect, PHP_URL_FRAGMENT));
         }
     }
 
