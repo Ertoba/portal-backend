@@ -125,6 +125,15 @@ class CheckoutReservationService
         }, 3);
     }
 
+    public function requiresProviderCancellation(Order $order): bool
+    {
+        return $order->order_type !== 'parcel' && $order->payment_status !== 'paid'
+            && in_array($order->payment_method, ['digital_payment', 'keepz', 'partial_payment'], true)
+            && ($order->payment_method === 'keepz'
+                || $this->payments($order)->where('payment_method', 'keepz')->exists()
+                || ($this->available() && CheckoutStockReservation::where('order_id', $order->id)->exists()));
+    }
+
     public function cancel(Order $order, array $data = [], bool $expiry = false): array
     {
         if (! $this->available()) {
@@ -326,7 +335,9 @@ class CheckoutReservationService
                 $canceled = app(OrderService::class)->cancel($locked, [
                     'reason' => $data['reason'] ?? 'Unpaid checkout reservation expired',
                     'note' => $data['note'] ?? null,
-                ]);
+                    'actor' => $data['actor'] ?? 'customer',
+                    'silent' => (bool) ($data['silent'] ?? false),
+                ], providerVerified: true);
                 if (! $canceled) {
                     throw new \RuntimeException('Cancellation did not acquire the one-time restore.');
                 }

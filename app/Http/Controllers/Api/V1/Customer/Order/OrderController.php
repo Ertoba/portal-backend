@@ -149,28 +149,15 @@ class OrderController extends BaseApiController
             return $this->errorResponse(config('response.forbidden_403'), translate('messages.You can not cancel after confirm'), 'order');
         }
 
-        if (in_array($order->payment_method, ['digital_payment', 'keepz', 'partial_payment'], true)
-            && \App\Models\PaymentRequest::query()->whereIn('attribute', ['order', 'order_place'])
-                ->where('attribute_id', $order->id)->where('payment_method', 'keepz')->exists()
-            && $order->order_status !== 'canceled') {
-            $resolution = app(\App\Services\CheckoutReservationService::class)->cancel($order, $payload);
-            $state = $resolution['state'] ?? null;
-            if ($state !== 'canceled') {
-                [$code, $message] = match ($state) {
-                    'paid' => ['order_already_paid', __('checkout_recovery.already_paid')],
-                    'unknown' => ['payment_cancellation_pending', __('checkout_recovery.cancellation_pending')],
-                    default => ['payment_status_unavailable', __('checkout_recovery.payment_unverified')],
-                };
-                return response()->json(['message' => $message, 'errors' => [['code' => $code, 'message' => $message]]], 409);
-            }
-            return $this->responseFormatter(['message' => translate('messages.Order cancelled successfully')] + config('response.default_200'));
+        $result = $this->orderService->cancelFromChannel($order, $payload);
+        if ($result['status_code'] !== 200) {
+            return response()->json([
+                'message' => $result['message'],
+                'errors' => [['code' => $result['code'], 'message' => $result['message']]],
+            ], $result['status_code']);
         }
 
-        $this->orderService->cancel($order, $payload);
-
-        return $this->responseFormatter(
-            ['message' => translate('messages.Order cancelled successfully')] + config('response.default_200')
-        );
+        return $this->responseFormatter(['message' => $result['message']] + config('response.default_200'));
     }
 
     public function parcelReturn(ParcelReturnRequest $request): JsonResponse

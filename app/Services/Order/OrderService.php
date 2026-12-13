@@ -9,6 +9,7 @@ use App\Models\ModuleZoneDeliveryOption;
 use App\Models\Order;
 use App\Scopes\StoreScope;
 use App\Services\BaseService;
+use App\Services\CheckoutReservationService;
 use App\Services\Customer\UserService;
 use App\Services\Item\ItemService;
 use App\Services\Marketing\CouponService;
@@ -471,11 +472,45 @@ class OrderService extends BaseService
         ]));
     }
 
-    public function cancel(Order $order, array $data = []): bool
+    /** Single cancellation entry point for stock-tracked non-parcel orders. */
+    public function cancelFromChannel(Order $order, array $data = [], string $actor = 'customer'): array
     {
-        return DB::transaction(function () use ($order, $data): bool {
+        $data['actor'] = $actor;
+        $reservationService = app(CheckoutReservationService::class);
+        if ($reservationService->requiresProviderCancellation($order)) {
+            $result = $reservationService->cancel($order, $data);
+            if (($result['state'] ?? null) !== 'canceled') {
+                [$code, $message] = match ($result['state'] ?? null) {
+                    'paid' => ['order_already_paid', __('checkout_recovery.already_paid')],
+                    'unknown' => ['payment_cancellation_pending', __('checkout_recovery.cancellation_pending')],
+                    default => ['payment_status_unavailable', __('checkout_recovery.payment_unverified')],
+                };
+                return $this->failure(409, $code, $message);
+            }
+        } elseif (!$this->cancel($order, $data)) {
+            $current = Order::withoutGlobalScopes()->find($order->id);
+            if (!$current || !in_array($current->order_status, ['canceled', 'cancelled'], true)) {
+                return $this->failure(409, 'order_not_cancellable', __('checkout_recovery.cancellation_pending'));
+            }
+        }
+
+        return ['status_code' => 200, 'message' => translate('messages.Order cancelled successfully')];
+    }
+
+    public function cancel(Order $order, array $data = [], bool $providerVerified = false): bool
+    {
+        return DB::transaction(function () use ($order, $data, $providerVerified): bool {
             $locked = Order::withoutGlobalScopes()->whereKey($order->id)->lockForUpdate()->first();
-            if (!$locked || in_array($locked->order_status, ['canceled', 'cancelled'], true) || $locked->canceled !== null) {
+            $actor = $data['actor'] ?? 'customer';
+            if (!in_array($actor, ['customer', 'admin', 'store', 'deliveryman'], true)) {
+                return false;
+            }
+            if (!$locked || in_array($locked->order_status, ['canceled', 'cancelled', 'delivered', 'refunded', 'refund_requested'], true)
+                || $locked->canceled !== null || $locked->delivered !== null
+                || (in_array($actor, ['store', 'deliveryman'], true) && $locked->confirmed !== null)
+                || (!$providerVerified && app(CheckoutReservationService::class)->requiresProviderCancellation($locked))
+                || (!$providerVerified && $order->payment_status !== 'paid' && $locked->payment_status === 'paid'
+                    && in_array($locked->payment_method, ['digital_payment', 'keepz', 'partial_payment'], true))) {
                 return false;
             }
             $reservation = Schema::hasTable('checkout_stock_reservations')
@@ -491,18 +526,23 @@ class OrderService extends BaseService
             $locked->forceFill([
                 'order_status' => 'canceled', 'canceled' => now(),
                 'cancellation_reason' => $data['reason'] ?? null,
-                'cancellation_note' => $data['note'] ?? null, 'canceled_by' => 'customer',
+                'cancellation_note' => $data['note'] ?? null, 'canceled_by' => $actor,
             ])->saveOrFail();
             $reservation?->forceFill(['status' => 'released', 'restored_at' => now(),
                 'lease_token' => null, 'lease_expires_at' => null, 'next_check_at' => null])->saveOrFail();
-            if ($locked->store) Helpers::increment_order_count($locked->store);
+            if ($actor !== 'deliveryman' && $locked->store) Helpers::increment_order_count($locked->store);
+            if ($actor !== 'customer' && $locked->delivery_man_id) {
+                DeliveryMan::query()->whereKey($locked->delivery_man_id)->where('current_orders', '>', 0)->decrement('current_orders');
+            }
             $order->setRawAttributes($locked->getAttributes(), true);
             // A notification failure must not turn a committed cancellation
             // into a retry that would restore stock/refund a second time.
-            DB::afterCommit(function () use ($locked): void {
-                try { SendNotification::sendOrderNotifications($locked); }
-                catch (\Throwable) { Log::warning('Canceled order notification deferred', ['order_id' => $locked->id]); }
-            });
+            if (empty($data['silent'])) {
+                DB::afterCommit(function () use ($locked): void {
+                    try { SendNotification::sendOrderNotifications($locked); }
+                    catch (\Throwable) { Log::warning('Canceled order notification deferred', ['order_id' => $locked->id]); }
+                });
+            }
             return true;
         }, 3);
     }
@@ -888,7 +928,7 @@ class OrderService extends BaseService
                 return $failure;
             }
         } elseif ($status === 'canceled') {
-            $this->cancelForDeliveryMan($order, $data);
+            return $this->cancelFromChannel($order, $data, 'deliveryman');
         } elseif ($order->order_type === 'parcel' && $status === 'handover') {
             $order->confirmed = now();
             $order->processing = now();
@@ -1288,6 +1328,10 @@ class OrderService extends BaseService
             return $rejection;
         }
 
+        if ($data['status'] === 'canceled' && $order->order_type !== 'parcel') {
+            return $this->cancelFromChannel($order, $data, 'store');
+        }
+
         if ($data['status'] === 'delivered' && $order->transaction === null) {
             $this->settleVendorDeliveredOrder($order);
         }
@@ -1641,37 +1685,6 @@ class OrderService extends BaseService
         return null;
     }
 
-    private function cancelForDeliveryMan(Order $order, array $data): void
-    {
-        if ($order->delivery_man) {
-            $order->delivery_man->current_orders = $order->delivery_man->current_orders > 1 ? $order->delivery_man->current_orders - 1 : 0;
-            $order->delivery_man->save();
-        }
-
-        $hasStock = config('module.'.$order->module->module_type)['stock'];
-        $hasFlashDiscount = $order->flash_admin_discount_amount > 0 && $order->flash_store_discount_amount > 0;
-
-        if ($hasStock || $hasFlashDiscount) {
-            foreach ($order->details as $detail) {
-                if ($hasStock) {
-                    $variation = json_decode($detail->variation, true);
-                    self::updateItemStock($detail->campaign ?? $detail->item, -$detail->quantity, $variation[0]['type'] ?? null)?->save();
-                }
-
-                if ($hasFlashDiscount) {
-                    self::updateFlashSaleStock($detail->item, $detail->quantity, true)?->save();
-                }
-            }
-        }
-
-        if ($order->is_guest == 0) {
-            $this->refundBeforeDelivered($order);
-        }
-
-        $order->cancellation_reason = $data['reason'] ?? null;
-        $order->canceled_by = 'deliveryman';
-    }
-
     private function failure(int $statusCode, string $code, mixed $message): array
     {
         return ['status_code' => $statusCode, 'code' => $code, 'message' => $message];
@@ -1906,7 +1919,7 @@ class OrderService extends BaseService
 
     private function vendorStatusRejection(Order $order, mixed $store, array $data): ?array
     {
-        if (($data['order_status'] ?? null) === 'canceled') {
+        if (($data['status'] ?? null) === 'canceled') {
             if (! BusinessRules::canceledByStore()) {
                 return ['status_code' => 403, 'code' => 'status', 'message' => translate('messages.You can not cancel a order')];
             }

@@ -361,7 +361,7 @@ class OrderController extends Controller
 
         $order = Order::where(['id' => $request->id, 'store_id' => Helpers::get_store_id()])->first();
 
-        if($order->delivered != null)
+        if(!$order || $order->delivered != null)
         {
             Toastr::warning(translate('messages.Cannot change status after delivered'));
             return back();
@@ -380,6 +380,18 @@ class OrderController extends Controller
         }
 
 
+
+        if ($request->order_status === 'canceled' && $order->order_type !== 'parcel') {
+            $result = app(\App\Services\Order\OrderService::class)->cancelFromChannel(
+                $order, ['reason' => $request->reason, 'note' => $request->note], 'store'
+            );
+            if ($result['status_code'] !== 200) {
+                Toastr::warning($result['message']);
+            } else {
+                Toastr::success($result['message']);
+            }
+            return back();
+        }
 
         if($request['order_status']=='delivered' && $order->order_type != 'take_away' && !$order->is_pos && !Helpers::get_store_data()->sub_self_delivery)
         {

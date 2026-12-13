@@ -434,9 +434,7 @@ class OrderController extends Controller
         }
 
         $order = Order::where(['user_id' => $user_id, 'id' => $request['order_id']])
-            ->when(isset($request->user), function ($query) {
-                $query->where('is_guest', 0);
-            })->Notpos()->first();
+            ->where('is_guest', $request->user ? 0 : 1)->Notpos()->first();
 
         if (!$order) {
             return response()->json([
@@ -464,69 +462,16 @@ class OrderController extends Controller
 
         } else if ($order->order_status == 'pending' || $order->order_status == 'failed') {
 
-            // Before canceling the order, safely terminate any active Keepz
-            // payment attempt. This prevents payment/cancel race conditions.
-            if (
-                in_array($order->payment_method, ['digital_payment', 'keepz'], true)
-                && $order->payment_status !== 'paid'
-            ) {
-                $paymentRecoveryResponse = app(
-                    CheckoutPaymentRecoveryService::class
-                )->prepareRetry($request, (int) $order->id);
-
-                if ($paymentRecoveryResponse->getStatusCode() !== 200) {
-                    return $paymentRecoveryResponse;
-                }
-
-                $order->refresh();
-
-                if ($order->payment_status === 'paid') {
-                    return response()->json([
-                        'errors' => [[
-                            'code' => 'order_already_paid',
-                            'message' => 'This order has already been paid.'
-                        ]]
-                    ], 409);
-                }
-            }
-
-                $hasStock = config('module.' . $order->module->module_type)['stock'];
-            $hasFlashDiscount = $order->flash_admin_discount_amount > 0 && $order->flash_store_discount_amount > 0;
-
-            if ($hasStock || $hasFlashDiscount) {
-                foreach ($order->details as $detail) {
-
-                    $item = $detail->campaign ?? $detail->item;
-
-                    if ($hasStock) {
-                        $variant = json_decode($detail->variation, true);
-                        $variantType = !empty($variant) ? $variant[0]['type'] : null;
-                        ProductLogic::update_stock($item, -$detail->quantity, $variantType)?->save();
-                    }
-
-                    if ($hasFlashDiscount) {
-                        ProductLogic::update_flash_stock($detail->item, $detail->quantity, true)?->save();
-                    }
-                }
-            }
-
-
-
-            if($order->is_guest == 0){
-
-                OrderLogic::refund_before_delivered($order);
-            }
-            $order->order_status = 'canceled';
-            $order->canceled = now();
-            $order->cancellation_reason = $request->reason;
-            $order->cancellation_note = $request->note;
-            $order->canceled_by = 'customer';
-            $order->save();
-            $order?->store ?
-            Helpers::increment_order_count($order?->store) : '';
-
-            if (!$request->boolean('silent_payment_replacement')) {
-                app(Helpers::class)->send_order_notification($order);
+            $result = app(\App\Services\Order\OrderService::class)->cancelFromChannel($order, [
+                'reason' => $request->reason,
+                'note' => $request->note,
+                'silent' => $request->boolean('silent_payment_replacement'),
+            ]);
+            if ($result['status_code'] !== 200) {
+                return response()->json([
+                    'message' => $result['message'],
+                    'errors' => [['code' => $result['code'], 'message' => $result['message']]],
+                ], $result['status_code']);
             }
             return response()->json(['message' => translate('messages.order_canceled_successfully')], 200);
         }

@@ -794,15 +794,16 @@ trait PlaceNewOrderTrait
                 );
             }
             $checkoutReservation = null;
-            $preserveWebCart = $request->header('X-Mili-Checkout-Client') === 'web'
+            $checkoutClient = $request->header('X-Mili-Checkout-Client');
+            $keepzCheckout = in_array($checkoutClient, ['web', 'app'], true)
                 && $request->header('X-Mili-Checkout-Gateway') === 'keepz'
-                && $order->payment_method === 'digital_payment' && $order->payment_status === 'unpaid'
+                && $order->payment_method === 'digital_payment' && $order->payment_status === 'unpaid';
+            $preserveWebCart = $keepzCheckout && $checkoutClient === 'web'
                 && (int) $request->input('is_buy_now', 0) !== 1;
             $webCartIds = $preserveWebCart ? collect($carts ?? [])->pluck('id')->filter()->all() : [];
-            // Generic digital payment is not proof the selected gateway is
-            // Keepz. Native/legacy Keepz checkouts are enrolled when their
-            // known Keepz intent is opened; other gateways keep their contract.
-            if ($preserveWebCart && (!empty($product_data) || $webCartIds)) {
+            // An explicitly selected Keepz checkout can reserve stock before
+            // its external page opens, including app and buy-now checkout.
+            if ($keepzCheckout && (!empty($product_data) || $webCartIds || $checkoutClient === 'app')) {
                 $checkoutReservation = app(CheckoutReservationService::class)->register(
                     $order,
                     true,

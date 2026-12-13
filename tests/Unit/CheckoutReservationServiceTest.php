@@ -430,6 +430,48 @@ final class CheckoutReservationServiceTest extends TestCase
         return Mockery::mock(KeepzGatewayLifecycleService::class, [])->makePartial()->shouldAllowMockingProtectedMethods();
     }
 
+    public function test_channel_cancellation_uses_keepz_verification_and_restores_only_once(): void
+    {
+        $orderService = app(OrderService::class);
+        foreach (['admin', 'store', 'deliveryman', 'customer'] as $actor) {
+            [$order, $item] = $this->stockOrder();
+            $attempt = $this->payment($order, 'cancel-'.$actor);
+            $this->gateway->shouldReceive('inspect')
+                ->withArgs(fn (PaymentRequest $payment) => $payment->id === $attempt->id)
+                ->twice()->andReturn(
+                    ['state' => 'unknown'],
+                    ['state' => 'terminal', 'provider_status' => 'failed']
+                );
+            $this->gateway->shouldNotReceive('cancel');
+            $this->assertFalse($orderService->cancel($order), 'Legacy direct cancellation must not bypass verification');
+            $this->assertSame(409, $orderService->cancelFromChannel($order, ['reason' => 'test'], $actor)['status_code']);
+            $this->assertSame(0, (int) $item->fresh()->stock);
+            $this->assertSame(200, $orderService->cancelFromChannel($order, ['reason' => 'test'], $actor)['status_code']);
+            $this->assertSame($actor, $order->fresh()->canceled_by);
+            $this->assertSame(1, (int) $item->fresh()->stock);
+            $this->assertSame(200, $orderService->cancelFromChannel($order->fresh(), [], $actor)['status_code']);
+            $this->assertSame(1, (int) $item->fresh()->stock);
+        }
+    }
+
+    public function test_native_checkout_reservation_without_an_attempt_expires_and_releases_once(): void
+    {
+        [$order, $item] = $this->stockOrder();
+        $service = $this->service;
+        $this->gateway->shouldNotReceive('inspect', 'cancel');
+        $this->assertSame('not_due', $service->cancel($order, [], true)['reason']);
+        $this->travel(16)->minutes();
+        try {
+            $this->assertContains($order->id, $service->dueOrderIds());
+            $this->assertSame('canceled', $service->cancel($order, [], true)['state']);
+            $this->assertSame(1, (int) $item->fresh()->stock);
+            $this->assertSame('already_canceled', $service->cancel($order, [], true)['reason']);
+            $this->assertSame(1, (int) $item->fresh()->stock);
+        } finally {
+            $this->travelBack();
+        }
+    }
+
     public function test_provider_creation_inflight_blocks_cancel_without_provider_calls(): void
     {
         [$order, $item] = $this->stockOrder();

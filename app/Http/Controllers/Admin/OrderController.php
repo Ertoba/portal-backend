@@ -496,6 +496,18 @@ class OrderController extends Controller
             return back();
         }
 
+        if ($request->order_status === 'canceled' && $order->order_type !== 'parcel') {
+            $result = app(\App\Services\Order\OrderService::class)->cancelFromChannel(
+                $order, ['reason' => $request->reason, 'note' => $request->note], 'admin'
+            );
+            if ($result['status_code'] !== 200) {
+                Toastr::warning($result['message']);
+            } else {
+                Toastr::success($result['message']);
+            }
+            return back();
+        }
+
         if (in_array($order->order_status, ['refunded'])) {
             Toastr::warning(translate('messages.You can not change the status of a completed order'));
             return back();
