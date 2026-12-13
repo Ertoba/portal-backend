@@ -244,6 +244,14 @@ class CheckoutReservationService
             try {
                 $inspection = $this->gateway->inspect($payment);
                 $state = $inspection['state'] ?? null;
+                $providerStatus = strtolower(trim((string) ($inspection['provider_status'] ?? '')));
+                if ($expiry && $claim['reservation']->cancel_requested_at === null
+                    && $state === 'active' && $providerStatus !== 'initial') {
+                    // The inventory deadline does not time out a payment already
+                    // in flight. An unattended sweep may only cancel INITIAL.
+                    $reason = 'payment_processing';
+                    break;
+                }
                 // A customer-requested cancellation can also ask Keepz directly for a
                 // receipt when a previously issued checkout URL disappears from status.
                 if ($state === 'active' || ($state === 'absent'
@@ -319,12 +327,17 @@ class CheckoutReservationService
                 if ($reason !== null) {
                     $delay = min((int) config('checkout_reservations.max_retry_seconds', 3600),
                         max(30, (int) config('checkout_reservations.retry_seconds', 60)) * (2 ** min(6, max(0, $reservation->attempts - 1))));
-                    $reservation->forceFill(['status' => 'needs_review', 'last_reason' => $reason,
+                    $waitingForProcessing = $reason === 'payment_processing' && $reservation->cancel_requested_at === null;
+                    $reservation->forceFill(['status' => $waitingForProcessing ? 'reserved' : 'needs_review', 'last_reason' => $reason,
                         'next_check_at' => now()->addSeconds($delay), 'lease_token' => null,
                         'lease_expires_at' => null])->saveOrFail();
-                    Log::critical('Checkout reservation retained pending reconciliation', [
-                        'order_id' => $locked->id, 'reason' => $reason, 'attempts' => $reservation->attempts,
-                    ]);
+                    // Normal payment processing is not an outage. Surface a
+                    // long-running hold for operations without releasing stock.
+                    if (! $waitingForProcessing || now()->gte($reservation->expires_at->copy()->addHour())) {
+                        Log::critical('Checkout reservation retained pending reconciliation', [
+                            'order_id' => $locked->id, 'reason' => $reason, 'attempts' => $reservation->attempts,
+                        ]);
+                    }
 
                     return $this->result($locked, 'unknown', $reason);
                 }

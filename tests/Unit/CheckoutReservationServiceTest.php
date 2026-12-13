@@ -454,6 +454,53 @@ final class CheckoutReservationServiceTest extends TestCase
         }
     }
 
+    public function test_automatic_expiry_never_cancels_a_processing_payment(): void
+    {
+        [$order, $item] = $this->stockOrder();
+        $this->payment($order);
+        $this->gateway->shouldNotReceive('cancel');
+        $this->gateway->shouldReceive('inspect')->twice()->andReturn(
+            ['state' => 'active', 'provider_status' => 'processing'],
+            ['state' => 'terminal', 'provider_status' => 'expired']
+        );
+
+        $this->travel(16)->minutes();
+        try {
+            $this->assertSame('payment_processing', $this->service->cancel($order, [], true)['reason']);
+            $reservation = CheckoutStockReservation::where('order_id', $order->id)->firstOrFail();
+            $this->assertSame('reserved', $reservation->status);
+            $this->assertTrue($reservation->next_check_at->isFuture());
+            $this->assertSame('failed', $order->fresh()->order_status);
+            $this->assertSame(0, (int) $item->fresh()->stock);
+            $this->assertFalse($this->service->allowsPaymentCreation($order->fresh()));
+            $this->travel(2)->minutes();
+            $this->assertSame('canceled', $this->service->cancel($order, [], true)['state']);
+            $this->assertSame(1, (int) $item->fresh()->stock);
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    public function test_automatic_expiry_can_cancel_initial_and_waits_for_confirmed_release(): void
+    {
+        [$order, $item] = $this->stockOrder();
+        $this->payment($order);
+        $this->gateway->shouldReceive('inspect')->once()->ordered()
+            ->andReturn(['state' => 'active', 'provider_status' => 'initial']);
+        $this->gateway->shouldReceive('cancel')->once()->ordered()
+            ->andReturn(['state' => 'terminal', 'provider_status' => 'canceled']);
+        $this->gateway->shouldReceive('inspect')->once()->ordered()
+            ->andReturn(['state' => 'terminal', 'provider_status' => 'canceled']);
+
+        $this->travel(16)->minutes();
+        try {
+            $this->assertSame('canceled', $this->service->cancel($order, [], true)['state']);
+            $this->assertSame(1, (int) $item->fresh()->stock);
+        } finally {
+            $this->travelBack();
+        }
+    }
+
     public function test_native_checkout_reservation_without_an_attempt_expires_and_releases_once(): void
     {
         [$order, $item] = $this->stockOrder();
