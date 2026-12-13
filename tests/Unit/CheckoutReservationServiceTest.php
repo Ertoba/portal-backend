@@ -270,6 +270,20 @@ final class CheckoutReservationServiceTest extends TestCase
         $this->assertSame(0, $item->fresh()->stock);
     }
 
+    public function test_confirmed_unsent_split_can_be_canceled_without_contacting_a_gateway(): void
+    {
+        [$order, $item] = $this->stockOrder();
+        $this->payment($order, 'unsent', ['additional_data' => json_encode([
+            'keepz_creation_rejected' => 'split_unavailable', 'keepz_creation_inflight' => false,
+            'keepz_creation_unknown' => false, 'keepz_creation_nonce' => 'first',
+            'keepz_creation_started_at' => 'time', 'keepz_intent_prepared_at' => 'time',
+        ])]);
+        $this->gateway->shouldNotReceive('inspect', 'cancel');
+        $this->assertSame('canceled', $this->service->cancel($order)['state']);
+        $this->assertSame('canceled', $this->service->cancel($order)['state']);
+        $this->assertSame(1, $item->fresh()->stock);
+    }
+
     public function test_terminal_failure_restores_stock_and_repeated_stale_cancel_is_noop(): void
     {
         [$order, $item] = $this->stockOrder();

@@ -24,6 +24,19 @@ final class KeepzAttemptStateTest extends TestCase
         }
     }
 
+    public function test_local_rejection_cannot_overrule_gateway_or_lease_evidence(): void
+    {
+        $metadata = ['keepz_creation_rejected' => 'split_unavailable', 'keepz_creation_inflight' => false,
+            'keepz_creation_unknown' => false, 'keepz_creation_nonce' => 'first',
+            'keepz_creation_started_at' => 'time', 'keepz_intent_prepared_at' => 'time'];
+        foreach (['keepz_order_url_received', 'keepz_creation_inflight', 'keepz_creation_unknown',
+            'keepz_creation_interrupted_at', 'keepz_settlement_review_required', 'keepz_recovery_absent_at',
+            'keepz_checkout_url_encrypted', 'keepz_failure_handled', 'keepz_paid_at'] as $key) {
+            $payment = $this->payment([$key => true] + $metadata)->forceFill(['attribute' => 'order', 'attribute_id' => 1]);
+            $this->assertFalse(KeepzAttemptState::closedForReplacement($payment), $key);
+        }
+    }
+
     public function test_only_verified_unpaid_terminal_attempts_are_replaceable(): void
     {
         foreach (['failed', 'failure', 'canceled', 'cancelled', 'expired'] as $status) {

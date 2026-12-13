@@ -7,11 +7,15 @@ use App\Http\Controllers\KeepzPaymentController;
 use App\Models\Order;
 use App\Models\PaymentRequest;
 use App\Services\CheckoutReservationService;
+use App\Services\CheckoutPaymentRecoveryService;
+use App\Services\KeepzGatewayLifecycleService;
+use App\Support\Payment\KeepzAttemptState;
 use App\Services\System\BusinessSettingService;
 use App\Support\Payment\WebCheckoutAccess;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Mockery;
 use Tests\TestCase;
@@ -30,6 +34,7 @@ final class CheckoutWebIntentTest extends TestCase
             'checkout_payments.keepz_checkout_hosts' => ['app.keepz.me']]);
         $this->app->forgetInstance('encrypter');
         Schema::create('orders', function (Blueprint $t): void {
+            $t->string('order_type')->default('delivery'); $t->unsignedBigInteger('store_id')->default(20);
             $t->id(); $t->unsignedBigInteger('user_id')->default(7); $t->boolean('is_guest')->default(true);
             $t->string('payment_status')->default('unpaid'); $t->string('payment_method')->default('digital_payment');
             $t->string('order_status')->default('failed'); $t->decimal('order_amount', 12, 2)->default(100);
@@ -87,6 +92,57 @@ final class CheckoutWebIntentTest extends TestCase
         $response = app(CheckoutPaymentIntentController::class)->store($this->request(false), 1);
         $this->assertSame(404, $response->getStatusCode());
         $this->assertSame(0, DB::table('payment_requests')->count());
+    }
+
+    public function test_missing_default_receiver_is_rejected_locally_and_retry_rechecks_the_store(): void
+    {
+        Http::preventStrayRequests();
+        Schema::create('stores', fn (Blueprint $t) => $t->id());
+        Schema::create('translations', function (Blueprint $t): void {
+            $t->integer('translationable_id'); $t->string('translationable_type'); $t->string('locale');
+        });
+        Schema::create((new \App\Models\StoreConfig())->getTable(), fn (Blueprint $t) => $t->integer('store_id'));
+        Schema::create('store_subscriptions', function (Blueprint $t): void {
+            $t->id(); $t->integer('store_id'); $t->boolean('status');
+        });
+        Schema::create('disbursement_withdrawal_methods', function (Blueprint $t): void {
+            $t->id(); $t->integer('store_id'); $t->boolean('is_default'); $t->text('method_fields');
+        });
+        DB::table('stores')->insert(['id' => 20]);
+        DB::table('disbursement_withdrawal_methods')->insert([
+            'store_id' => 20, 'is_default' => 0, 'method_fields' => '{"iban":"fixture"}',
+        ]);
+        $class = new \ReflectionClass(KeepzPaymentController::class);
+        $controller = $class->newInstanceWithoutConstructor();
+        $class->getProperty('payment')->setValue($controller, new PaymentRequest());
+        $class->getProperty('config_values')->setValue($controller, (object) [
+            'identifier' => 'fixture', 'integrator_id' => 'fixture', 'receiver_id' => 'fixture',
+            'receiver_type' => 'BUSINESS', 'keepz_public_key' => 'fixture', 'integrator_private_key' => 'fixture',
+            'split_status' => '1', 'split_fallback_to_main_receiver' => '0',
+        ]);
+        $this->app->instance(KeepzPaymentController::class, $controller);
+        $intent = app(CheckoutPaymentIntentController::class);
+        $request = $this->request();
+        $result = $intent->store($request, 1);
+        $this->assertSame(422, $result->getStatusCode(), $result->getContent());
+        $this->assertSame('not_started', $result->getData(true)['state']);
+        $this->assertSame('split_unavailable', $result->getData(true)['reason']);
+        $first = PaymentRequest::firstOrFail();
+        $this->assertTrue(KeepzAttemptState::rejectedBeforeDispatch($first));
+        $this->assertTrue(KeepzAttemptState::closedForReplacement($first));
+        $this->assertFalse(KeepzAttemptState::verifiedTerminal($first));
+        $gateway = Mockery::mock(KeepzGatewayLifecycleService::class);
+        $gateway->shouldNotReceive('inspect', 'cancel');
+        $service = new CheckoutPaymentRecoveryService($gateway);
+        $this->assertSame('ready', $service->status($request, 1)->getData(true)['state']);
+        $mobile = Request::create('/', 'POST', ['guest_id' => 7, 'resume_active' => true, 'keepz_flow' => 'hosted']);
+        $this->assertSame('ready', $service->prepareRetry($mobile, 1)->getData(true)['state']);
+        $this->assertSame(409, $controller->mobileIntentById($first->id, $mobile)->getStatusCode());
+        $this->assertSame(422, $intent->store($request, 1)->getStatusCode());
+        $this->assertSame(2, PaymentRequest::count());
+        $this->assertSame(0, DB::table('disbursement_withdrawal_methods')->value('is_default'));
+        $this->assertSame('unpaid', DB::table('orders')->value('payment_status'));
+        Http::assertNothingSent();
     }
 
     public function test_new_intent_commits_server_amount_before_provider_io_and_rejects_nested_return(): void

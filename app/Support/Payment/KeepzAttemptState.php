@@ -38,6 +38,34 @@ final class KeepzAttemptState
         return false;
     }
 
+    public static function withoutProviderEvidence(PaymentRequest $payment): bool
+    {
+        $metadata = self::metadata($payment);
+        if ($payment->payment_method !== 'keepz' || (bool) $payment->is_paid
+            || !KeepzOrderSettlement::handles($payment) || self::reviewRequired($payment)) {
+            return false;
+        }
+        foreach (['keepz_creation_unknown', 'keepz_creation_interrupted_at', 'keepz_order_url_received',
+            'keepz_order_created_at', 'keepz_checkout_url_encrypted', 'keepz_create_response',
+            'keepz_failure_handled', 'keepz_failure_status', 'keepz_recovery_absent_at',
+            'keepz_recovery_terminal_at', 'keepz_paid_at', 'keepz_recovery_paid_at'] as $key) {
+            if (!empty($metadata[$key])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static function rejectedBeforeDispatch(PaymentRequest $payment): bool
+    {
+        $metadata = self::metadata($payment);
+        return ($metadata['keepz_creation_rejected'] ?? null) === 'split_unavailable'
+            && ($metadata['keepz_creation_inflight'] ?? null) === false
+            && ($metadata['keepz_creation_unknown'] ?? null) === false
+            && !empty($metadata['keepz_intent_prepared_at']) && !empty($metadata['keepz_creation_nonce'])
+            && !empty($metadata['keepz_creation_started_at']) && self::withoutProviderEvidence($payment);
+    }
+
     public static function closedForReplacement(PaymentRequest $payment): bool
     {
         $metadata = self::metadata($payment);
@@ -45,7 +73,7 @@ final class KeepzAttemptState
         // In-flight creation must finish before a different UUID can be issued.
         return $payment->payment_method === 'keepz' && !(bool) $payment->is_paid
             && empty($metadata['keepz_creation_inflight']) && !self::reviewRequired($payment)
-            && self::verifiedTerminal($payment);
+            && (self::verifiedTerminal($payment) || self::rejectedBeforeDispatch($payment));
     }
 
     // Both provider creation calls (direct + hosted fallback) are bounded to

@@ -21,6 +21,7 @@ use App\Services\CheckoutReservationService;
 use App\Support\Payment\KeepzOrderSettlement;
 use App\Support\Payment\KeepzMoney;
 use App\Support\Payment\KeepzAttemptState;
+use App\Support\Payment\KeepzSplitUnavailable;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use phpseclib3\Crypt\PublicKeyLoader;
@@ -71,7 +72,8 @@ class KeepzPaymentController extends Controller
 
         $nonce = (string) Str::uuid();
         $started = false;
-        $claim = DB::transaction(function () use ($paymentId, $nonce, &$started) {
+        $firstCreation = false;
+        $claim = DB::transaction(function () use ($paymentId, $nonce, &$started, &$firstCreation) {
             $candidate = PaymentRequest::query()->whereKey($paymentId)->first();
             $order = $candidate && KeepzOrderSettlement::handles($candidate)
                 ? Order::withoutGlobalScopes()->whereKey($candidate->attribute_id)->lockForUpdate()->first() : null;
@@ -87,8 +89,7 @@ class KeepzPaymentController extends Controller
                 return response()->json(['state' => $locked?->is_paid ? 'paid' : 'blocked'], 409);
             }
             $metadata = $this->getPaymentMetadata($locked);
-            if ($locked && ! (bool) $locked->is_paid
-                && ! empty($metadata['keepz_failure_handled'])) {
+            if (!empty($metadata['keepz_failure_handled']) || !empty($metadata['keepz_creation_rejected'])) {
                 return response()->json(['message' => 'This payment session is no longer active.'], 409);
             }
             if (!empty($metadata['keepz_creation_inflight']) || !empty($metadata['keepz_creation_unknown'])) {
@@ -97,6 +98,8 @@ class KeepzPaymentController extends Controller
             if ($this->cachedCheckoutUrl($locked) !== null) {
                 return null;
             }
+            $firstCreation = !empty($metadata['keepz_intent_prepared_at'])
+                && empty($metadata['keepz_creation_started_at']) && empty($metadata['keepz_creation_nonce']);
             $metadata['keepz_creation_inflight'] = true;
             $metadata['keepz_creation_started_at'] = now()->toIso8601String();
             $metadata['keepz_creation_nonce'] = $nonce;
@@ -107,13 +110,17 @@ class KeepzPaymentController extends Controller
         if ($claim !== null) {
             return $claim;
         }
+        $splitRejected = false;
         try {
             $response = $create();
+        } catch (KeepzSplitUnavailable $exception) {
+            $splitRejected = true;
+            $response = response()->json(['state' => 'unknown'], 409);
         } catch (Throwable $exception) {
             Log::warning('Keepz creation requires reconciliation', ['payment_id' => $paymentId, 'exception_type' => get_class($exception)]);
             $response = response()->json(['state' => 'unknown', 'message' => 'Payment status could not be verified.'], 503);
         }
-        return DB::transaction(function () use ($paymentId, $nonce, $started, $response) {
+        return DB::transaction(function () use ($paymentId, $nonce, $started, $firstCreation, $splitRejected, $response) {
             $candidate = PaymentRequest::query()->whereKey($paymentId)->first();
             $order = $candidate && KeepzOrderSettlement::handles($candidate)
                 ? Order::withoutGlobalScopes()->whereKey($candidate->attribute_id)->lockForUpdate()->first() : null;
@@ -124,9 +131,20 @@ class KeepzPaymentController extends Controller
             $metadata = $this->getPaymentMetadata($locked);
             $interrupted = $started && !empty($metadata['keepz_creation_interrupted_at']);
             if ($started && !$interrupted && ($metadata['keepz_creation_nonce'] ?? null) === $nonce) {
+                // A response code, timeout or a missing provider order is never
+                // evidence that this UUID was rejected before dispatch.
+                $rejected = $splitRejected && $firstCreation && !empty($metadata['keepz_creation_inflight'])
+                    && KeepzAttemptState::withoutProviderEvidence($locked);
                 $metadata['keepz_creation_inflight'] = false;
-                $metadata['keepz_creation_unknown'] = empty($metadata['keepz_order_url_received'])
+                $metadata['keepz_creation_unknown'] = !$rejected && empty($metadata['keepz_order_url_received'])
                     && !KeepzAttemptState::verifiedTerminal($locked) && !(bool) $locked->is_paid;
+                if ($rejected) {
+                    $metadata['keepz_creation_rejected'] = 'split_unavailable';
+                    $response = response()->json([
+                        'state' => 'not_started', 'reason' => 'split_unavailable',
+                        'message' => 'Online payment is unavailable for this store.',
+                    ], 422)->header('Cache-Control', 'no-store, private');
+                }
                 $this->updatePaymentMetadata($locked, $metadata);
             }
             if ((bool) $locked->is_paid) {
@@ -171,7 +189,8 @@ class KeepzPaymentController extends Controller
         }
 
         $cached = $this->cachedCheckoutUrl($payment);
-        $response = $cached !== null ? ['urlForQR' => $cached] : $this->createKeepzOrder($payment);
+        $response = $cached !== null ? ['urlForQR' => $cached]
+            : $this->createKeepzOrder($payment, $this->buildCreateOrderPayload($payment));
         $redirectUrl = $this->redirectUrlFromResponse($response);
 
         if ($redirectUrl !== null) {
@@ -273,7 +292,10 @@ class KeepzPaymentController extends Controller
             ], 422);
         }
 
-        $response = $this->createKeepzOrder($payment, $directOptions);
+        // Validate the split once. A hosted fallback after a direct request
+        // must never be classified as an unsent attempt.
+        $payload = $this->buildCreateOrderPayload($payment);
+        $response = $this->createKeepzOrder($payment, $payload + $directOptions);
         $redirectUrl = $this->redirectUrlFromResponse($response);
         $usedHostedFallback = false;
 
@@ -287,7 +309,7 @@ class KeepzPaymentController extends Controller
                 'message' => data_get($response, 'message'),
             ]);
 
-            $response = $this->createKeepzOrder($payment);
+            $response = $this->createKeepzOrder($payment, $payload);
             $redirectUrl = $this->redirectUrlFromResponse($response);
             $usedHostedFallback = $redirectUrl !== null;
         }
@@ -432,14 +454,12 @@ class KeepzPaymentController extends Controller
         return in_array(strtoupper($payment->currency_code ?? 'GEL'), self::SUPPORTED_CURRENCIES, true);
     }
 
-    private function createKeepzOrder(PaymentRequest $payment, array $directOptions = []): ?array
+    private function createKeepzOrder(PaymentRequest $payment, array $payload): ?array
     {
-        $payload = $this->buildCreateOrderPayload($payment, $directOptions);
-
-        return $payload === null ? null : $this->sendEncryptedRequest('POST', '/api/integrator/order', $payload, $payment);
+        return $this->sendEncryptedRequest('POST', '/api/integrator/order', $payload, $payment);
     }
 
-    private function buildCreateOrderPayload(PaymentRequest $payment, array $directOptions = []): ?array
+    private function buildCreateOrderPayload(PaymentRequest $payment): array
     {
         $payload = [
             'amount' => round((float) $payment->payment_amount, 2),
@@ -454,12 +474,6 @@ class KeepzPaymentController extends Controller
             'language' => 'KA',
         ];
 
-        foreach ($directOptions as $key => $value) {
-            if ($value !== null && $value !== '') {
-                $payload[$key] = $value;
-            }
-        }
-
         if ($this->shouldSplitPayment($payment)) {
             $splitDetails = $this->buildSplitDetails($payment);
 
@@ -468,7 +482,7 @@ class KeepzPaymentController extends Controller
                     return $payload;
                 }
 
-                return null;
+                throw new KeepzSplitUnavailable();
             }
 
             $payload['splitDetails'] = $splitDetails;

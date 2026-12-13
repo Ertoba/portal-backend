@@ -96,6 +96,11 @@ final class CheckoutPaymentIntentController extends Controller
             $intentRequest = Request::create('/', 'GET', ['payment_platform' => 'web', 'keepz_flow' => 'hosted']);
             $response = app(KeepzPaymentController::class)->mobileIntentById((string) $payment->id, $intentRequest);
             $payload = $response->getData(true);
+            if ($response->getStatusCode() === 422 && ($payload['state'] ?? null) === 'not_started'
+                && ($payload['reason'] ?? null) === 'split_unavailable') {
+                return response()->json(['order_id' => $order] + $payload, 422)
+                    ->header('Cache-Control', 'no-store, private');
+            }
             $url = $payload['url'] ?? null;
             if ($response->getStatusCode() !== 200 || !is_string($url) || !KeepzWebUrls::checkout($url)) {
                 return response()->json(['order_id' => $order, 'state' => 'unknown', 'errors' => [['code' => 'payment_status_unavailable', 'message' => 'Payment could not be started safely. Please check its status.']]], 409);

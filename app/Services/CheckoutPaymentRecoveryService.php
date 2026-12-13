@@ -434,6 +434,10 @@ class CheckoutPaymentRecoveryService
             if (KeepzAttemptState::reviewRequired($payment)) {
                 return ['state' => 'review', 'provider_status' => null, 'error' => 'settlement_requires_review'];
             }
+            if (KeepzAttemptState::rejectedBeforeDispatch($payment)) {
+                $lastError ??= 'split_unavailable';
+                continue;
+            }
             if (!KeepzAttemptState::allowProviderInspection($payment)) {
                 $blockingResult ??= ['state' => $cancelActive ? 'blocked' : 'unknown', 'provider_status' => null, 'error' => 'creation_inflight'];
                 continue;

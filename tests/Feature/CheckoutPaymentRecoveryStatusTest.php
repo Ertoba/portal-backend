@@ -102,6 +102,24 @@ final class CheckoutPaymentRecoveryStatusTest extends TestCase
         $this->assertSame('unpaid', $response->getData(true)['payment_status']);
     }
 
+    public function test_unsent_split_does_not_hide_an_unresolved_issued_checkout_on_the_same_order(): void
+    {
+        DB::table('orders')->update(['order_status' => 'pending']);
+        DB::table('payment_requests')->update(['additional_data' => json_encode(['keepz_order_url_received' => true])]);
+        DB::table('payment_requests')->insert([
+            'id' => 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+            'additional_data' => json_encode([
+                'keepz_creation_rejected' => 'split_unavailable', 'keepz_creation_inflight' => false,
+                'keepz_creation_unknown' => false, 'keepz_creation_nonce' => 'first',
+                'keepz_creation_started_at' => 'time', 'keepz_intent_prepared_at' => 'time',
+            ]),
+        ]);
+        $absent = ['state' => 'absent', 'provider_status' => 'not_found'];
+        $this->assertSame(409, $this->service($absent)->status($this->request(), 1001)->getStatusCode());
+        $this->assertSame(409, $this->service($absent)->prepareRetry($this->request(), 1001)->getStatusCode());
+        $this->assertSame(2, DB::table('payment_requests')->count());
+    }
+
     public function test_fresh_creation_is_not_inspected(): void
     {
         $this->setCreationStarted(30);

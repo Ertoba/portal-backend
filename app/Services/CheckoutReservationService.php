@@ -197,6 +197,7 @@ class CheckoutReservationService
 
         $reason = null;
         $verifiedIds = [];
+        $unsentIds = [];
         $deadline = microtime(true) + max(30, (int) config('checkout_reservations.reconcile_seconds', 120));
         if ($claim['payments']->isEmpty() && $claim['reservation']->source !== 'new_order') {
             $reason = 'legacy_creation_evidence_missing';
@@ -233,6 +234,11 @@ class CheckoutReservationService
             // New protocol stores a durable row before starting provider I/O.
             // A prepared, never-started attempt can be revoked by closing the
             // order; creation guards use the same order lock on every entry.
+            if (KeepzAttemptState::rejectedBeforeDispatch($payment)) {
+                $verifiedIds[] = (string) $payment->id;
+                $unsentIds[] = (string) $payment->id;
+                continue;
+            }
             if (! empty($metadata['keepz_intent_prepared_at'])
                 && empty($metadata['keepz_creation_started_at'])
                 && empty($metadata['keepz_order_url_received'])
@@ -286,7 +292,7 @@ class CheckoutReservationService
         }
 
         try {
-            return DB::transaction(function () use ($order, $claim, $data, $reason, $verifiedIds): array {
+            return DB::transaction(function () use ($order, $claim, $data, $reason, $verifiedIds, $unsentIds): array {
                 $locked = $this->lockedOrder($order);
                 if (! $locked) {
                     return $this->result($order, 'blocked', 'order_missing');
@@ -316,7 +322,8 @@ class CheckoutReservationService
                 }
                 foreach ($payments as $payment) {
                     $metadata = json_decode($payment->additional_data ?? '{}', true);
-                    if ($reason === null && (! empty($metadata['keepz_creation_inflight']) || KeepzAttemptState::reviewRequired($payment))) {
+                    if ($reason === null && (! empty($metadata['keepz_creation_inflight']) || KeepzAttemptState::reviewRequired($payment)
+                        || (in_array((string) $payment->id, $unsentIds, true) && !KeepzAttemptState::rejectedBeforeDispatch($payment)))) {
                         $reason = 'payment_evidence_changed';
                         break;
                     }
