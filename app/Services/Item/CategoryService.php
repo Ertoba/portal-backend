@@ -362,7 +362,7 @@ class CategoryService extends BaseService
         }
 
         return $query
-            ->withCount(['products' => fn ($q) => $q->where('store_id', $filters['store_id'] ?? null)])
+            ->withCount(['products' => fn ($q) => $q->where('store_id', $filters['store_id'] ?? null)->where('is_approved', 1)])
             ->paginate($this->pageSize($paginate), ['*'], 'page', $this->pageNumber($paginate));
     }
 
@@ -547,6 +547,7 @@ class CategoryService extends BaseService
         return ($filters['is_service'] ?? false)
             ? '( SELECT COUNT(*) FROM services WHERE services.store_id = ? AND services.category_id = categories.id ) AS products_count'
             : '( SELECT COUNT(*) FROM items WHERE items.store_id = ?
+                    AND items.is_approved = 1
                     AND items.top_category_id = categories.id ) AS products_count';
     }
 
