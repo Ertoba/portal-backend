@@ -375,7 +375,7 @@
                     </td>
                 </tr>
             </table>
-            <table dir="{{ $site_direction }}" class="table w-100 main-table fs-10 text-clr">
+            <table dir="ltr" class="table w-100 main-table fs-10 text-clr">
                 <thead>
                     <tr>
                         <th class="fs-10 text-left">{{$statement::text('date')}}</th>
