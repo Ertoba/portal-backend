@@ -39,7 +39,7 @@ class ProfileController extends BaseApiController
     {
         $this->deliveryManService->updateProfile($this->deliveryMan(), $request->payload());
 
-        return $this->responseFormatter(['message' => translate('Updated successfully')] + config('response.default_update_200'));
+        return $this->responseFormatter(['message' => __('courier_profile.updated')] + config('response.default_update_200'));
     }
 
     public function updateActiveStatus(): JsonResponse
@@ -48,7 +48,7 @@ class ProfileController extends BaseApiController
         $this->deliveryManService->toggleActive($deliveryMan);
         $this->syncRideShareAvailability($deliveryMan);
 
-        return $this->responseFormatter(['message' => translate('messages.Active status updated')] + config('response.default_update_200'));
+        return $this->responseFormatter(['message' => __('courier_profile.online_updated')] + config('response.default_update_200'));
     }
 
 
@@ -64,16 +64,16 @@ class ProfileController extends BaseApiController
         $deliveryMan = $this->deliveryMan();
 
         if ($this->deliveryManService->ongoingOrderCount($deliveryMan->id)) {
-            return $this->errorResponse(config('response.forbidden_403'), translate('messages.Please complete your ongoing and accepted orders'), 'on-going');
+            return $this->errorResponse(config('response.forbidden_403'), __('courier_profile.delete_ongoing_orders'), 'on-going');
         }
 
         if ($deliveryMan->wallet && $deliveryMan->wallet->collected_cash > 0) {
-            return $this->errorResponse(config('response.forbidden_403'), translate('messages.You have cash in hand, you have to pay the due to delete your account.'), 'on-going');
+            return $this->errorResponse(config('response.forbidden_403'), __('courier_profile.delete_cash_due'), 'on-going');
         }
 
         $this->deliveryManService->removeAccount($deliveryMan);
 
-        return $this->responseFormatter(config('response.default_delete_200'));
+        return $this->responseFormatter(['message' => __('courier_profile.account_deleted')] + config('response.default_delete_200'));
     }
 
     private function rideShareProfileExtras(mixed $deliveryMan, array $metrics): array
