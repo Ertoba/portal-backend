@@ -3,7 +3,7 @@
 namespace App\Http\Controllers\Api\V1\Vendor\Notification;
 
 use App\Http\Controllers\Api\BaseApiController;
-use App\Http\Resources\Common\System\NotificationResource;
+use App\Http\Resources\Common\System\VendorNotificationResource;
 use App\Services\System\NotificationService;
 use App\Traits\Api\ApiRequestContextTrait;
 use Illuminate\Http\JsonResponse;
@@ -22,7 +22,7 @@ class NotificationController extends BaseApiController
                 'vendor_id' => $this->vendorId($request),
                 'zone_id' => $this->vendorStore($request)?->zone_id,
             ], $this->pageParams($request)),
-            NotificationResource::class
+            VendorNotificationResource::class
         );
     }
 }

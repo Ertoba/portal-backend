@@ -1,0 +1,97 @@
+{
+  "orderTypes": [
+    "order",
+    "order_status",
+    "new_order",
+    "order_request",
+    "order_rejected",
+    "order_cancelled",
+    "order_canceled",
+    "order_refund"
+  ],
+  "order": {
+    "order notification": "შეკვეთის შეტყობინება",
+    "new order": "ახალი შეკვეთა",
+    "new order request": "ახალი შეკვეთის მოთხოვნა",
+    "new order alert, confirm to proceed": "ახალი შეკვეთაა. გასაგრძელებლად დაადასტურეთ.",
+    "new order alert, confirmed to proceed": "ახალი შეკვეთაა. გასაგრძელებლად დაადასტურეთ.",
+    "new order alert confirm to proceed": "ახალი შეკვეთაა. გასაგრძელებლად დაადასტურეთ.",
+    "order is picked up": "შეკვეთა აღებულია",
+    "order picked up": "შეკვეთა აღებულია",
+    "order is preparing": "შეკვეთა მზადდება",
+    "order is processing": "შეკვეთა მუშავდება",
+    "order is pending": "შეკვეთა მოლოდინშია",
+    "order is confirmed": "შეკვეთა დადასტურებულია",
+    "order confirmed": "შეკვეთა დადასტურებულია",
+    "order is accepted": "შეკვეთა მიღებულია",
+    "order accepted": "შეკვეთა მიღებულია",
+    "ready for delivery": "შეკვეთა მზადაა მიტანისთვის",
+    "order is ready for delivery": "შეკვეთა მზადაა მიტანისთვის",
+    "order is ready for handover": "შეკვეთა მზადაა გადასაცემად",
+    "order is delivered": "შეკვეთა მიწოდებულია",
+    "order delivered": "შეკვეთა მიწოდებულია",
+    "order is canceled": "შეკვეთა გაუქმებულია",
+    "order is cancelled": "შეკვეთა გაუქმებულია",
+    "order canceled": "შეკვეთა გაუქმებულია",
+    "order cancelled": "შეკვეთა გაუქმებულია",
+    "rejected order": "შეკვეთა უარყოფილია",
+    "order rejected": "შეკვეთა უარყოფილია",
+    "order is rejected": "შეკვეთა უარყოფილია",
+    "order has been rejected": "შეკვეთა უარყოფილია",
+    "order refund request": "თანხის დაბრუნების მოთხოვნა",
+    "refund request rejected": "თანხის დაბრუნების მოთხოვნა უარყოფილია",
+    "new order alert. confirm to proceed": "ახალი შეკვეთაა. გასაგრძელებლად დაადასტურეთ.",
+    "order has been picked up": "შეკვეთა აღებულია",
+    "order has been delivered": "შეკვეთა მიწოდებულია",
+    "order has been canceled": "შეკვეთა გაუქმებულია",
+    "order has been cancelled": "შეკვეთა გაუქმებულია",
+    "order has been confirmed": "შეკვეთა დადასტურებულია",
+    "order has been accepted": "შეკვეთა მიღებულია"
+  },
+  "system": {
+    "verified_badge": {
+      "verified": "დადასტურებულია",
+      "congratulations! your seller account is now verified": "თქვენი ვენდორის ანგარიში დადასტურებულია.",
+      "removed": "მოხსნილია",
+      "your seller account is no longer verified": "ვენდორის ანგარიშს დადასტურება მოეხსნა."
+    },
+    "bundle": {
+      "new bundle": "ახალი ნაკრები",
+      "the admin has created a bundle for your store": "ადმინისტრატორმა თქვენი მაღაზიისთვის შექმნა ნაკრები"
+    },
+    "zone": {
+      "zone deactivated": "ზონა გათიშულია",
+      "your store's zone has been deactivated and can no longer receive new orders": "თქვენი მაღაზიის ზონა გათიშულია და ახალ შეკვეთებს ვეღარ მიიღებს"
+    },
+    "unblock": {
+      "account activation": "ანგარიშის გააქტიურება",
+      "your account has been activated": "თქვენი ანგარიში გააქტიურდა."
+    },
+    "block": {
+      "suspended": "შეჩერებულია",
+      "your account has been suspended": "თქვენი ანგარიში შეჩერებულია."
+    },
+    "product_approve": {
+      "product approved": "პროდუქტი დამტკიცებულია",
+      "product request has been approved by admin": "ადმინისტრატორმა პროდუქტის მოთხოვნა დაამტკიცა."
+    },
+    "product_rejected": {
+      "product rejected": "პროდუქტი უარყოფილია",
+      "product request has been rejected by admin": "ადმინისტრატორმა პროდუქტის მოთხოვნა უარყო."
+    },
+    "advertisement": {
+      "new advertisement": "ახალი რეკლამა",
+      "admin has added a new advertisement for your store": "ადმინისტრატორმა თქვენს მაღაზიას ახალი რეკლამა დაუმატა.",
+      "advertisement approved": "რეკლამა დამტკიცებულია",
+      "admin has approved your advertisement": "ადმინისტრატორმა თქვენი რეკლამა დაამტკიცა."
+    },
+    "subscription": {
+      "subscription canceled": "გამოწერა გაუქმებულია",
+      "your subscription has been canceled": "თქვენი გამოწერა გაუქმდა.",
+      "subscription plan updated": "გამოწერის გეგმა განახლდა",
+      "your subscription plan has been updated": "თქვენი გამოწერის გეგმა განახლდა.",
+      "subscription successful": "გამოწერა წარმატებულია",
+      "you are successfully subscribed": "გამოწერა წარმატებით გააქტიურდა."
+    }
+  }
+}
