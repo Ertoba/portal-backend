@@ -1,0 +1,51 @@
+name: Courier earnings PDF
+on:
+  push:
+    branches: [main]
+    paths:
+      - app/Support/Reports/CourierEarningsStatement.php
+      - app/Http/Controllers/HomeController.php
+      - resources/views/invoice-pdf/*earning-report-invoice.blade.php
+      - resources/views/invoice-pdf/deliveryman-report-invoice.blade.php
+      - resources/lang/ka/courier_earnings.php
+      - public/assets/brand/mili-courier-report.png
+      - tests/Feature/CourierEarningsStatementTest.php
+      - .github/workflows/courier-earnings-pdf.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  render-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: curl, json, simplexml, mbstring, fileinfo, pdo_sqlite, gd, intl, zip, bcmath
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-scripts --no-interaction --prefer-dist --no-progress
+      - run: sudo apt-get update -qq && sudo apt-get install -y poppler-utils
+      - name: Render and inspect Georgian text in all three statements
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ":memory:"
+        run: |
+          set -eu
+          mkdir -p storage/tmp /tmp/courier-earnings-fixtures
+          export COURIER_PDF_FIXTURES=/tmp/courier-earnings-fixtures
+          php -l app/Http/Controllers/HomeController.php
+          vendor/bin/phpunit --no-coverage tests/Feature/CourierEarningsStatementTest.php
+          for pdf in "$COURIER_PDF_FIXTURES"/*.pdf; do
+            pdftotext "$pdf" "${pdf%.pdf}.txt"
+            grep -F 'შემოსავლების ამონაწერი' "${pdf%.pdf}.txt"
+            grep -F 'ტელეფონის ნომერი' "${pdf%.pdf}.txt"
+            pdftoppm -f 1 -l 1 -r 110 -png "$pdf" "${pdf%.pdf}"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: courier-earnings-fixtures
+          path: /tmp/courier-earnings-fixtures

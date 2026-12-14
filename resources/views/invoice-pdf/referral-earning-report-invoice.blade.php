@@ -1,21 +1,16 @@
 <!DOCTYPE html>
-<?php
-$lang = \App\CentralLogics\Helpers::system_default_language();
-$site_direction = \App\CentralLogics\Helpers::system_default_direction();
-?>
-<html lang="{{ $lang }}" class="{{ $site_direction === 'rtl' ? 'active' : '' }}">
+<html lang="ka" dir="ltr">
 
 <head>
     <meta charset="UTF-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{translate('Deliveryman referral earning report invoice')}}</title>
+    <title>{{$statement::text('referral_title')}}</title>
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,400;0,500;0,700;1,400&display=swap');
 
         body {
             margin: 0;
-            font-family: 'Roboto', sans-serif;
+            font-family: miligeorgian, sans-serif;
             font-size: 13px;
             line-height: 21px;
             color: #303030;
@@ -112,11 +107,11 @@ $site_direction = \App\CentralLogics\Helpers::system_default_direction();
         }
 
         .font-medium {
-            font-family: 500;
+            font-weight: 500;
         }
 
         .font-bold {
-            font-family: 700;
+            font-weight: 700;
         }
 
         a {
@@ -290,12 +285,12 @@ $site_direction = \App\CentralLogics\Helpers::system_default_direction();
             <table class=" table w-100">
                 <tr>
                     <td>
-                        <h3 class="fs-20 mb-0">{{translate('Earning statement')}}</h3>
+                        <h3 class="fs-20 mb-0">{{$statement::text('statement')}}</h3>
                     </td>
                     <td class="text-right">
                         <img height="30px"
-                            src="{{\App\CentralLogics\Helpers::get_full_url('business', $logo?->value ?? '', $logo?->storage[0]?->value ?? 'public', 'favicon')}}"
-                            alt="{{translate('Logo')}}" class="logo">
+                            src="{{ $reportLogo }}"
+                            alt="{{$statement::text('logo')}}" class="logo">
                     </td>
                 </tr>
             </table>
@@ -305,7 +300,7 @@ $site_direction = \App\CentralLogics\Helpers::system_default_direction();
                         <table class="fs-10">
                             <tr>
                                 <td>
-                                    <span class="name"><strong>{{translate('Name')}}</strong></span>
+                                    <span class="name"><strong>{{$statement::text('name')}}</strong></span>
                                 </td>
                                 <td>:</td>
                                 <td>
@@ -314,7 +309,7 @@ $site_direction = \App\CentralLogics\Helpers::system_default_direction();
                             </tr>
                             <tr>
                                 <td>
-                                    <span class="name"><strong>{{translate('Phone number')}}</strong></span>
+                                    <span class="name"><strong>{{$statement::text('phone')}}</strong></span>
                                 </td>
                                 <td>:</td>
                                 <td>
@@ -323,38 +318,38 @@ $site_direction = \App\CentralLogics\Helpers::system_default_direction();
                             </tr>
                             <tr>
                                 <td>
-                                    <span class="name"><strong>{{translate('Deliveryman type')}}</strong></span>
+                                    <span class="name"><strong>{{$statement::text('courier_type')}}</strong></span>
                                 </td>
                                 <td>:</td>
                                 <td>
-                                    <span class="datas">@if($dm->earning) {{translate('Freelancer')}} @else
-                                    {{ translate('Salary based') }} @endif</span>
+                                    <span class="datas">@if($dm->earning) {{$statement::text('freelancer')}} @else
+                                    {{ $statement::text('salary') }} @endif</span>
                                 </td>
                             </tr>
                             <tr>
                                 <td>
-                                    <span class="name"><strong>{{translate('Download date')}}</strong></span>
+                                    <span class="name"><strong>{{$statement::text('download_date')}}</strong></span>
                                 </td>
                                 <td>:</td>
                                 <td>
-                                    <span class="datas">{{ \Carbon\Carbon::parse(now())->format('d-M-Y') }}</span>
+                                    <span class="datas">{{ $statement::date(now()) }}</span>
                                 </td>
                             </tr>
                             <tr>
                                 <td>
-                                    <span class="name"><strong>{{translate('Statement period')}}</strong></span>
+                                    <span class="name"><strong>{{$statement::text('statement_period')}}</strong></span>
                                 </td>
                                 <td>:</td>
                                 <td>
                                     <span class="datas">
                                         @if ($startDate && $endDate)
-                                            {{ $startDate }} {{ translate('to') }} {{ $endDate }}
+                                            {{ $statement::date($startDate) }} {{ $statement::text('to') }} {{ $statement::date($endDate) }}
                                         @elseif ($startDate)
-                                            {{ $startDate }}
+                                            {{ $statement::date($startDate) }}
                                         @elseif ($endDate)
-                                            {{ $endDate }}
+                                            {{ $statement::date($endDate) }}
                                         @else
-                                            {{ translate('All time') }}
+                                            {{ $statement::text('all_time') }}
                                         @endif
                                     </span>
                                 </td>
@@ -363,11 +358,11 @@ $site_direction = \App\CentralLogics\Helpers::system_default_direction();
                     </td>
                     <td>
                         <div class="text-left header-info-right header-info-inner">
-                            <h3 class="header-info-item">{{translate('Summery')}}</h3>
+                            <h3 class="header-info-item">{{$statement::text('summary')}}</h3>
                             <table class="fs-10">
                                 <tr>
                                     <td>
-                                        <span class="name"><strong>{{translate('Total earning')}}</strong></span>
+                                        <span class="name"><strong>{{$statement::text('total_earnings')}}</strong></span>
                                     </td>
                                     <td>:</td>
                                     <td>
@@ -383,25 +378,25 @@ $site_direction = \App\CentralLogics\Helpers::system_default_direction();
             <table dir="{{ $site_direction }}" class="table w-100 main-table fs-10 text-clr">
                 <thead>
                     <tr>
-                        <th class="fs-10 text-left">{{translate('Date')}}</th>
-                        <th class="fs-10 text-left">{{translate('Transaction')}}</th>
-                        <th class="fs-10 text-right">{{translate('Referral earning')}}</th>
+                        <th class="fs-10 text-left">{{$statement::text('date')}}</th>
+                        <th class="fs-10 text-left">{{$statement::text('transaction')}}</th>
+                        <th class="fs-10 text-right">{{$statement::text('referral_earning')}}</th>
                     </tr>
                 </thead>
                 <tbody>
                     @foreach($earnings as $earning)
                         <tr>
                             <td class="text-left">
-                                <span>{{ \App\CentralLogics\Helpers::date_format($earning->created_at) }}</span>
+                                <span>{{ $statement::date($earning->created_at) }}</span>
                             </td>
 
                             <td class="text-left">
                                 <span class="secondary-clr">
-                                    {{ translate('Transaction ID') }}: <span class="text-clr">{{ $earning->transaction_id }}</span>
+                                    {{ $statement::text('transaction_id') }}: <span class="text-clr">{{ $earning->transaction_id }}</span>
                                 </span>
                                 @if ($earning->refer_type == 'referrerBonus')
                                     <div>
-                                        <span class="text--title">({{ translate('Referral bonus') }})</span>
+                                        <span class="text--title">({{ $statement::text('referral_bonus') }})</span>
                                     </div>
                                 @endif
                             </td>
@@ -414,7 +409,7 @@ $site_direction = \App\CentralLogics\Helpers::system_default_direction();
                 </tbody>
             </table>
             <p class="thanks-service text-center fs-10 mt-0 mb-0 py-6 text-clr">
-                {{translate('Thanks for using our service.')}}</p>
+                {{$statement::text('thanks')}}</p>
         </div>
         <table class="table w-100 invoice-footer">
             <tr>

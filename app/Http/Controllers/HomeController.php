@@ -23,6 +23,7 @@ use App\Models\AdminPromotionalBanner;
 use App\Models\DeliverymanLoyaltyPointHistory;
 use App\Models\DeliverymanReferralHistory;
 use App\Models\SubscriptionTransaction;
+use App\Support\Reports\CourierEarningsStatement;
 use Illuminate\Support\Facades\Session;
 
 class HomeController extends Controller
@@ -425,7 +426,6 @@ class HomeController extends Controller
         $startDate  = $request->start_date;
         $endDate    = $request->end_date;
 
-        $logo = BusinessSetting::where('key', "logo")->first();
         $dm   = DeliveryMan::findOrFail($id);
 
         $businessDataKeys = ['footer_text', 'email_address', 'phone', 'app_url'];
@@ -455,13 +455,17 @@ class HomeController extends Controller
             $view='invoice-pdf.deliveryman-report-invoice';
         }
 
-        $mpdf_view = View::make($view, compact(
-            'earnings', 'dm', 'logo', 'businessData', 'startDate', 'endDate'
+        $statement = CourierEarningsStatement::class;
+        $reportLogo = public_path(CourierEarningsStatement::LOGO);
+        $pdfView = View::make($view, compact(
+            'earnings', 'dm', 'businessData', 'startDate', 'endDate', 'statement', 'reportLogo'
         ));
 
-        Helpers::gen_mpdf(view: $mpdf_view, file_prefix: 'Earning Statement', file_postfix: $id);
-
-        return back();
+        return response(CourierEarningsStatement::render($pdfView), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="courier-earnings-'.$dm->id.'.pdf"',
+            'Cache-Control' => 'private, no-store',
+        ]);
     }
 
 
