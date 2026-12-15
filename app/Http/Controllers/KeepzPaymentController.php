@@ -19,12 +19,14 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Crypt;
 use App\Services\CheckoutReservationService;
+use App\Services\KeepzSavedCards;
 use App\Support\Payment\KeepzOrderSettlement;
 use App\Support\Payment\KeepzMoney;
 use App\Support\Payment\KeepzAttemptState;
 use App\Support\Payment\KeepzSplitUnavailable;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Carbon\CarbonImmutable;
 use phpseclib3\Crypt\PublicKeyLoader;
 use phpseclib3\Crypt\RSA;
 use Throwable;
@@ -65,7 +67,7 @@ class KeepzPaymentController extends Controller
     }
 
     /** Durable creation lease: no provider request runs inside an SQL retry. */
-    private function withCreationLock(mixed $paymentId, callable $create)
+    private function withCreationLock(mixed $paymentId, callable $create, ?array $authorizedCardChoice = null)
     {
         if (! is_string($paymentId) || ! Str::isUuid($paymentId)) {
             return $create(); // Preserve the existing input validation response.
@@ -74,7 +76,8 @@ class KeepzPaymentController extends Controller
         $nonce = (string) Str::uuid();
         $started = false;
         $firstCreation = false;
-        $claim = DB::transaction(function () use ($paymentId, $nonce, &$started, &$firstCreation) {
+        $cardOptions = [];
+        $claim = DB::transaction(function () use ($paymentId, $nonce, $authorizedCardChoice, &$started, &$firstCreation, &$cardOptions) {
             $candidate = PaymentRequest::query()->whereKey($paymentId)->first();
             $order = $candidate && KeepzOrderSettlement::handles($candidate)
                 ? Order::withoutGlobalScopes()->whereKey($candidate->attribute_id)->lockForUpdate()->first() : null;
@@ -90,6 +93,31 @@ class KeepzPaymentController extends Controller
                 return response()->json(['state' => $locked?->is_paid ? 'paid' : 'blocked'], 409);
             }
             $metadata = $this->getPaymentMetadata($locked);
+            $choice = $metadata['keepz_card_choice'] ?? null;
+            if ($choice !== $authorizedCardChoice) {
+                return response()->json(['message' => 'This card option is unavailable.'], 403);
+            }
+            if ($choice !== null) {
+                $cardOwner = $authorizedCardChoice['owner'];
+                $scope = $this->savedCardScope();
+                if (!$cardOwner || (int) $locked->payer_id !== $cardOwner || ($choice['owner'] ?? null) !== $cardOwner
+                    || !$order || (bool) $order->is_guest || (int) $order->user_id !== $cardOwner
+                    || $scope === null || ($choice['scope'] ?? null) !== $scope) {
+                    return response()->json(['message' => 'This card option is unavailable.'], 403);
+                }
+                if (!KeepzMoney::same(round((float) $order->order_amount - (float) $order->partially_paid_amount, 2), $locked->payment_amount)) {
+                    return response()->json(['state' => 'unknown', 'message' => 'The payment total changed.'], 409);
+                }
+                if (!empty($choice['save'])) {
+                    $cardOptions = ['saveCard' => true, 'directLinkProvider' => 'CREDO'];
+                } elseif ($this->cachedCheckoutUrl($locked) === null) {
+                    $card = app(KeepzSavedCards::class)->active($cardOwner, $scope)->find($choice['id'] ?? null);
+                    if (!$card) {
+                        return response()->json(['message' => 'This saved card is unavailable.'], 422);
+                    }
+                    $cardOptions = ['cardToken' => $card->token];
+                }
+            }
             if (!empty($metadata['keepz_failure_handled']) || !empty($metadata['keepz_creation_rejected'])) {
                 return response()->json(['message' => 'This payment session is no longer active.'], 409);
             }
@@ -113,7 +141,7 @@ class KeepzPaymentController extends Controller
         }
         $splitRejected = false;
         try {
-            $response = $create();
+            $response = $create($cardOptions);
         } catch (KeepzSplitUnavailable $exception) {
             $splitRejected = true;
             $response = response()->json(['state' => 'unknown'], 409);
@@ -244,12 +272,12 @@ class KeepzPaymentController extends Controller
         return $this->payment_response($payment, 'fail');
     }
 
-    public function mobileIntentById(string $paymentId, Request $request)
+    public function mobileIntentById(string $paymentId, Request $request, ?array $authorizedCardChoice = null)
     {
-        return $this->withCreationLock($paymentId, fn () => $this->mobileIntent($paymentId, $request));
+        return $this->withCreationLock($paymentId, fn (array $options = []) => $this->mobileIntent($paymentId, $request, $options), $authorizedCardChoice);
     }
 
-    private function mobileIntent(string $paymentId, Request $request)
+    private function mobileIntent(string $paymentId, Request $request, array $cardOptions = [])
     {
         $request->merge(['payment_id' => $paymentId]);
 
@@ -273,7 +301,7 @@ class KeepzPaymentController extends Controller
             ], 422);
         }
 
-        $flow = (string) $request->input('keepz_flow');
+        $flow = $cardOptions !== [] ? 'card' : (string) $request->input('keepz_flow');
         $cached = $this->cachedCheckoutUrl($payment);
         if ($cached !== null) {
             $metadata = $this->getPaymentMetadata($payment);
@@ -285,7 +313,7 @@ class KeepzPaymentController extends Controller
                 'action' => $this->mobileIntentAction($metadata['keepz_mobile_flow'] ?? 'hosted', (bool) ($metadata['keepz_mobile_hosted_fallback'] ?? true)),
             ])->header('Cache-Control', 'no-store, private');
         }
-        $directOptions = $this->directOptionsFromRequest($request);
+        $directOptions = $cardOptions ?: $this->directOptionsFromRequest($request);
 
         if ($directOptions === null) {
             return response()->json([
@@ -316,6 +344,17 @@ class KeepzPaymentController extends Controller
         }
 
         if ($redirectUrl === null) {
+            if (isset($cardOptions['cardToken'])) {
+                // A stored-credential attempt can complete without a browser URL.
+                // The verified status, not the create response, decides settlement.
+                $verified = $this->getOrderStatusPayload($payment);
+                if ($verified !== null) {
+                    $this->processKeepzStatus($payment, $verified);
+                }
+
+                return response()->json(['state' => 'pending'], 202)
+                    ->header('Cache-Control', 'no-store, private');
+            }
             $this->logGatewayResponse('Keepz mobile intent was not created', $payment, $response);
 
             return response()->json([
@@ -448,6 +487,47 @@ class KeepzPaymentController extends Controller
             && !empty($this->config_values?->receiver_type)
             && !empty($this->config_values?->keepz_public_key)
             && !empty($this->config_values?->integrator_private_key);
+    }
+
+    public function savedCardScope(): ?string
+    {
+        if (config('checkout_payments.keepz_saved_cards') !== true || !$this->isConfigured()) {
+            return null;
+        }
+
+        return hash('sha256', json_encode([
+            $this->baseUrl(), $this->config_values->identifier, $this->config_values->integrator_id,
+            $this->config_values->receiver_id,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    public function importSavedCard(string $paymentId): void
+    {
+        $scope = $this->savedCardScope();
+        $payment = PaymentRequest::find($paymentId);
+        if ($scope === null || !$payment || !$payment->is_paid || $payment->payment_method !== 'keepz'
+            || !KeepzOrderSettlement::handles($payment) || KeepzAttemptState::reviewRequired($payment)) {
+            return;
+        }
+        $metadata = $this->getPaymentMetadata($payment);
+        $choice = $metadata['keepz_card_choice'] ?? [];
+        $order = Order::withoutGlobalScopes()->find($payment->attribute_id);
+        if (empty($choice['save']) || ($choice['scope'] ?? null) !== $scope || empty($metadata['keepz_card_consent_at'])
+            || !$order || (bool) $order->is_guest || (int) $order->user_id !== (int) $payment->payer_id
+            || (int) $order->user_id !== ($choice['owner'] ?? null)) {
+            return;
+        }
+
+        // A callback can be replayed or lack cardInfo. Fetch the token from the
+        // authenticated provider endpoint for the exact, settled payment UUID.
+        $card = $this->sendEncryptedRequest('GET', '/api/v1/integrator/card/order-id', [
+            'integratorOrderId' => (string) $payment->id,
+        ], $payment);
+        if (!$card || isset($card['statusCode'])) {
+            throw new \RuntimeException('Keepz saved card is not available for import.');
+        }
+        app(KeepzSavedCards::class)->remember((int) $order->user_id, $scope, $card,
+            CarbonImmutable::parse($metadata['keepz_card_consent_at']));
     }
 
     private function isCurrencySupported(PaymentRequest $payment): bool
@@ -983,13 +1063,14 @@ class KeepzPaymentController extends Controller
         }
 
         $decoded = json_decode($response ?: '', true);
+        $containsCardData = $endpoint === '/api/v1/integrator/card/order-id' || isset($payload['cardToken']) || isset($payload['saveCard']);
 
         if (!is_array($decoded)) {
             Log::warning('Keepz returned a non JSON response', [
                 'endpoint' => $endpoint,
                 'integrator_order_id' => $payload['integratorOrderId'] ?? null,
                 'http_code' => $httpCode,
-                'body_preview' => Str::limit((string) $response, 300, ''),
+                'body_preview' => $containsCardData ? null : Str::limit((string) $response, 300, ''),
             ]);
 
             return null;
@@ -1001,7 +1082,7 @@ class KeepzPaymentController extends Controller
                 'integrator_order_id' => $payload['integratorOrderId'] ?? null,
                 'http_code' => $httpCode,
                 'status_code' => data_get($decoded, 'statusCode'),
-                'message' => data_get($decoded, 'message'),
+                'message' => $containsCardData ? null : data_get($decoded, 'message'),
             ]);
         }
 
@@ -1410,7 +1491,7 @@ class KeepzPaymentController extends Controller
             return null;
         }
 
-        unset($payload['encryptedData'], $payload['encryptedKeys']);
+        unset($payload['encryptedData'], $payload['encryptedKeys'], $payload['cardInfo'], $payload['cardToken'], $payload['token']);
         unset($payload['urlForQR'], $payload['redirectUrl'], $payload['checkoutUrl'], $payload['url']);
 
         return $payload;

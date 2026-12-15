@@ -8,8 +8,10 @@ use App\Http\Controllers\KeepzPaymentController;
 use App\Models\Order;
 use App\Models\PaymentRequest;
 use App\Services\CheckoutReservationService;
+use App\Services\KeepzSavedCards;
 use App\Support\Payment\KeepzWebUrls;
 use App\Support\Payment\KeepzAttemptState;
+use App\Support\Payment\KeepzMoney;
 use App\Support\Payment\WebCheckoutAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,6 +24,16 @@ final class CheckoutPaymentIntentController extends Controller
 
     public function store(Request $request, int $order): JsonResponse
     {
+        $validated = $request->validate([
+            'save_card' => 'sometimes|boolean',
+            'saved_card_id' => 'nullable|uuid',
+            'expected_amount' => 'required_with:saved_card_id|numeric|gt:0',
+            'expected_currency' => 'required_with:saved_card_id|string|size:3',
+            'return_url' => 'nullable|string|max:4096',
+            'payment_platform' => 'nullable|in:app,web',
+        ]);
+        $saveCard = $request->boolean('save_card');
+        $savedCardId = $validated['saved_card_id'] ?? null;
         $owned = Order::withoutGlobalScopes()->find($order);
         if (!$owned || !WebCheckoutAccess::owns($request, $owned)) {
             return response()->json(['errors' => [['code' => 'checkout_access_required', 'message' => 'Checkout access could not be verified.']]], 404);
@@ -30,7 +42,26 @@ final class CheckoutPaymentIntentController extends Controller
         if ($returnUrl === null) {
             return response()->json(['errors' => [['code' => 'invalid_return_url', 'message' => 'Invalid checkout return address.']]], 422);
         }
-        $payment = DB::transaction(function () use ($request, $order, $returnUrl): PaymentRequest|JsonResponse {
+        $choice = null;
+        $gateway = null;
+        if ($saveCard || $savedCardId !== null) {
+            $user = $request->bearerToken() ? auth('api')->user() : null;
+            if (!$user || (bool) $owned->is_guest || (int) $owned->user_id !== (int) $user->id) {
+                return response()->json(['message' => 'Sign in to use saved cards.'], 403);
+            }
+            $gateway = app(KeepzPaymentController::class);
+            $scope = $gateway->savedCardScope();
+            if ($scope === null || ($saveCard && $savedCardId !== null) || ($savedCardId !== null
+                && !app(KeepzSavedCards::class)->active((int) $user->id, $scope)->whereKey($savedCardId)->exists())) {
+                return response()->json(['message' => 'This card option is unavailable.'], 422);
+            }
+            $choice = ['owner' => (int) $user->id, 'scope' => $scope, 'save' => $saveCard, 'id' => $savedCardId];
+        }
+        $native = $choice !== null && $request->input('payment_platform') === 'app';
+        if ($native) {
+            $returnUrl = KeepzWebUrls::legacyReturnUrl('mili-customer://payment-return/order?id='.$order, $order);
+        }
+        $payment = DB::transaction(function () use ($request, $order, $returnUrl, $choice, $native): PaymentRequest|JsonResponse {
             $locked = Order::withoutGlobalScopes()->whereKey($order)->lockForUpdate()->firstOrFail();
             if (!WebCheckoutAccess::owns($request, $locked)) {
                 return response()->json(['state' => 'blocked'], 404);
@@ -51,6 +82,13 @@ final class CheckoutPaymentIntentController extends Controller
             if ($amount <= 0) {
                 return response()->json(['errors' => [['code' => 'invalid_amount', 'message' => 'Invalid order amount.']]], 422);
             }
+            if ($choice !== null && $choice['id'] !== null) {
+                $currency = strtoupper((string) (Helpers::get_business_settings('currency', false) ?: 'GEL'));
+                if (!KeepzMoney::same($request->input('expected_amount'), $amount)
+                    || strtoupper($request->input('expected_currency')) !== $currency) {
+                    return response()->json(['message' => 'The payment total changed. Review it before paying.'], 422);
+                }
+            }
             $this->reservations->register($locked);
             if ($attempts->contains(fn ($attempt) => (bool) $attempt->is_paid)) {
                 return response()->json(['order_id' => $order,
@@ -66,6 +104,12 @@ final class CheckoutPaymentIntentController extends Controller
                 return response()->json(['errors' => [['code' => 'payment_status_unavailable', 'message' => 'The existing payment requires verification.']]], 409);
             }
             $payment = $active->first();
+            if ($payment && $choice !== null && $choice['id'] !== null && (
+                !KeepzMoney::same($payment->payment_amount, $amount)
+                || strtoupper((string) $payment->currency_code) !== $currency
+            )) {
+                return response()->json(['message' => 'The existing payment amount must be verified.'], 422);
+            }
             if (!$payment) {
                 $payment = new PaymentRequest();
                 $payment->payment_amount = $amount;
@@ -83,6 +127,24 @@ final class CheckoutPaymentIntentController extends Controller
                 $payment->attribute_id = $order;
                 $payment->payment_platform = 'web';
             }
+            $metadata = json_decode($payment->additional_data ?? '{}', true) ?: [];
+            $existingChoice = $metadata['keepz_card_choice'] ?? null;
+            if ($existingChoice !== $choice) {
+                if (!empty($metadata['keepz_creation_started_at']) || !KeepzAttemptState::withoutProviderEvidence($payment)) {
+                    return response()->json(['order_id' => $order, 'state' => 'unknown',
+                        'message' => 'Check the existing payment before selecting another card.'], 409);
+                }
+                if ($choice !== null) {
+                    $metadata['keepz_card_choice'] = $choice;
+                    $metadata['keepz_card_consent_at'] = now()->toIso8601String();
+                } else {
+                    unset($metadata['keepz_card_choice'], $metadata['keepz_card_consent_at']);
+                }
+                $payment->additional_data = json_encode($metadata, JSON_THROW_ON_ERROR);
+            }
+            if ($native) {
+                $payment->payment_platform = 'app';
+            }
             $payment->external_redirect_link = $returnUrl;
             $payment->saveOrFail();
             return $payment;
@@ -94,11 +156,22 @@ final class CheckoutPaymentIntentController extends Controller
         // response is lost, reconciliation still has its durable identity.
         try {
             $intentRequest = Request::create('/', 'GET', ['payment_platform' => 'web', 'keepz_flow' => 'hosted']);
-            $response = app(KeepzPaymentController::class)->mobileIntentById((string) $payment->id, $intentRequest);
+            $response = ($gateway ?? app(KeepzPaymentController::class))->mobileIntentById(
+                (string) $payment->id, $intentRequest, $choice,
+            );
             $payload = $response->getData(true);
+            if ($choice !== null && isset($payload['state']) && $response->getStatusCode() !== 422) {
+                return response()->json(['order_id' => $order] + $payload, $response->getStatusCode())
+                    ->header('Cache-Control', 'no-store, private');
+            }
             if ($response->getStatusCode() === 422 && ($payload['state'] ?? null) === 'not_started'
                 && ($payload['reason'] ?? null) === 'split_unavailable') {
                 return response()->json(['order_id' => $order] + $payload, 422)
+                    ->header('Cache-Control', 'no-store, private');
+            }
+            if ($choice !== null && $response->getStatusCode() === 422) {
+                return response()->json(['order_id' => $order, 'state' => 'unknown',
+                    'message' => 'This card option is unavailable. Check the payment status.'], 422)
                     ->header('Cache-Control', 'no-store, private');
             }
             $url = $payload['url'] ?? null;

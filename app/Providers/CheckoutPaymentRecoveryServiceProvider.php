@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Http\Controllers\Api\V1\CheckoutPaymentRecoveryController;
 use App\Http\Controllers\Api\V1\CheckoutPaymentIntentController;
+use App\Http\Controllers\Api\V1\KeepzSavedCardController;
 use App\Http\Middleware\CheckoutOrderLifecycleMiddleware;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Route;
@@ -21,6 +22,11 @@ class CheckoutPaymentRecoveryServiceProvider extends ServiceProvider
         // The middleware is appended to the existing API group, but it exits
         // immediately for every route except the 6amMart customer order place API.
         $router->pushMiddlewareToGroup('api', CheckoutOrderLifecycleMiddleware::class);
+
+        Route::middleware(['api', 'auth:api'])->prefix('api/v1/customer/keepz-cards')->group(function () {
+            Route::get('/', [KeepzSavedCardController::class, 'index']);
+            Route::delete('{card}', [KeepzSavedCardController::class, 'destroy'])->whereUuid('card');
+        });
 
         Route::middleware(['api', 'localization', 'apiGuestCheck'])
             ->prefix('api/v1/customer/order-payment')

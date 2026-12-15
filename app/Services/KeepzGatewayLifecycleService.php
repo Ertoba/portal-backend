@@ -404,7 +404,7 @@ class KeepzGatewayLifecycleService
             return null;
         }
 
-        unset($payload['encryptedData'], $payload['encryptedKeys']);
+        unset($payload['encryptedData'], $payload['encryptedKeys'], $payload['cardInfo'], $payload['cardToken'], $payload['token']);
         unset($payload['urlForQR'], $payload['redirectUrl'], $payload['checkoutUrl'], $payload['url']);
         return $payload;
     }

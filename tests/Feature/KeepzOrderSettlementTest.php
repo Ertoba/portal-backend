@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Http\Controllers\KeepzPaymentController;
+use App\Jobs\ImportKeepzSavedCard;
 use App\Models\Order;
 use App\Models\PaymentRequest;
 use App\Services\CheckoutReservationService;
@@ -11,6 +12,7 @@ use App\Support\Payment\KeepzOrderSettlement;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Mockery;
 use ReflectionClass;
@@ -111,6 +113,25 @@ final class KeepzOrderSettlementTest extends TestCase
         $this->assertSame(1, $calls);
         $this->assertTrue((bool) $this->payment()->is_paid);
         $this->assertSame('test-receipt', $this->payment()->transaction_id);
+    }
+
+    public function test_explicit_save_import_is_queued_only_after_verified_settlement(): void
+    {
+        Queue::fake();
+        $this->reservations->shouldReceive('markPaid')->once()->andReturnTrue();
+        $this->reservations->shouldReceive('clearPaidCart')->once();
+        $payment = $this->payment();
+        $payment->additional_data = json_encode(['keepz_card_choice' => ['save' => true]]);
+        $payment->saveOrFail();
+        $settlement = new KeepzOrderSettlement($this->reservations);
+        $settlement->settle($payment, $this->payload(['status' => 'FAILED']), $this->fulfill());
+        Queue::assertNothingPushed();
+
+        $settlement->settle($payment, $this->payload(), $this->fulfill());
+        $settlement->settle($payment, $this->payload(), $this->fulfill());
+        Queue::assertPushed(ImportKeepzSavedCard::class, 1);
+        Queue::assertPushed(ImportKeepzSavedCard::class,
+            static fn (ImportKeepzSavedCard $job) => $job->paymentId === self::PAYMENT_ID);
     }
 
     public function test_another_successful_attempt_preserves_receipt_without_second_fulfillment(): void

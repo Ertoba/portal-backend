@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\CheckoutPaymentIntentController;
 use App\Http\Controllers\KeepzPaymentController;
 use App\Models\Order;
 use App\Models\PaymentRequest;
+use App\Models\User;
 use App\Services\CheckoutReservationService;
 use App\Services\CheckoutPaymentRecoveryService;
 use App\Services\KeepzGatewayLifecycleService;
@@ -14,6 +15,8 @@ use App\Services\System\BusinessSettingService;
 use App\Support\Payment\WebCheckoutAccess;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
+use Illuminate\Auth\RequestGuard;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -92,6 +95,48 @@ final class CheckoutWebIntentTest extends TestCase
         $response = app(CheckoutPaymentIntentController::class)->store($this->request(false), 1);
         $this->assertSame(404, $response->getStatusCode());
         $this->assertSame(0, DB::table('payment_requests')->count());
+    }
+
+    public function test_guest_order_proof_cannot_authorize_saving_a_card(): void
+    {
+        $this->provider();
+        $response = app(CheckoutPaymentIntentController::class)->store($this->request(true, ['save_card' => true]), 1);
+        $this->assertSame(403, $response->getStatusCode());
+        $this->assertSame(0, PaymentRequest::count());
+    }
+
+    public function test_saved_card_consent_is_bound_to_the_owned_payment_attempt(): void
+    {
+        DB::table('orders')->where('id', 1)->update(['is_guest' => false]);
+        $user = (new User())->forceFill(['id' => 7]);
+        Auth::extend('keepz-fixture', fn () => new RequestGuard(fn () => $user, $this->app['request']));
+        config(['auth.guards.api.driver' => 'keepz-fixture']);
+        Auth::forgetGuards();
+        $request = $this->request(false, ['save_card' => true]);
+        $request->headers->set('Authorization', 'Bearer fixture');
+
+        $gateway = Mockery::mock(KeepzPaymentController::class);
+        $gateway->shouldReceive('savedCardScope')->andReturn('fixture-scope');
+        $gateway->shouldReceive('mobileIntentById')->once()->andReturnUsing(function ($id, $intent, $choice) {
+            $metadata = json_decode(PaymentRequest::findOrFail($id)->additional_data, true);
+            $this->assertSame(['owner' => 7, 'scope' => 'fixture-scope', 'save' => true, 'id' => null], $choice);
+            $this->assertSame($choice, $metadata['keepz_card_choice']);
+            $this->assertNotEmpty($metadata['keepz_card_consent_at']);
+
+            return response()->json(['url' => 'https://app.keepz.me/fixture']);
+        });
+        $this->app->instance(KeepzPaymentController::class, $gateway);
+        $response = app(CheckoutPaymentIntentController::class)->store($request, 1);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertArrayNotHasKey('keepz_card_choice', $response->getData(true));
+
+        $paymentId = PaymentRequest::firstOrFail()->id;
+        $class = new \ReflectionClass(KeepzPaymentController::class);
+        $legacy = $class->newInstanceWithoutConstructor();
+        $this->assertSame(403, $legacy->mobileIntentById($paymentId, Request::create('/', 'GET'))->getStatusCode());
+        $this->assertSame(403, $legacy->mobileIntentById($paymentId, Request::create('/', 'GET'), [
+            'owner' => 7, 'scope' => 'fixture-scope', 'save' => false, 'id' => self::ATTEMPT,
+        ])->getStatusCode());
     }
 
     public function test_missing_default_receiver_is_rejected_locally_and_retry_rechecks_the_store(): void

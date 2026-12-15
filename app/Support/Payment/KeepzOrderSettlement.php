@@ -2,6 +2,7 @@
 
 namespace App\Support\Payment;
 
+use App\Jobs\ImportKeepzSavedCard;
 use App\Models\Order;
 use App\Models\PaymentRequest;
 use App\Services\CheckoutReservationService;
@@ -75,6 +76,18 @@ final class KeepzOrderSettlement
             $order->refresh();
             if ($order->payment_status === 'paid') {
                 $this->reservations->clearPaidCart($order);
+                if (!empty($metadata['keepz_card_choice']['save'])) {
+                    DB::afterCommit(static function () use ($locked): void {
+                        try {
+                            ImportKeepzSavedCard::dispatch((string) $locked->id);
+                        } catch (\Throwable $exception) {
+                            Log::warning('Keepz saved card import could not be queued', [
+                                'payment_id' => (string) $locked->id,
+                                'exception_type' => get_class($exception),
+                            ]);
+                        }
+                    });
+                }
             }
         }, 1);
     }
