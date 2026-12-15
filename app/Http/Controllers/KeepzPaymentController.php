@@ -476,6 +476,7 @@ class KeepzPaymentController extends Controller
 
         if (!KeepzHostedDeclineTrial::omitFailureRedirect(
             (bool) config('checkout_payments.keepz_hosted_decline_trial'),
+            (bool) config('checkout_payments.keepz_stay_on_decline_live'),
             $this->isLiveMode,
             (string) app()->environment(),
             (string) $payment->attribute,
