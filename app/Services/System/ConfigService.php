@@ -310,6 +310,7 @@ class ConfigService extends BaseService
             'country_picker_status' => (int)($settings['country_picker_status'] ?? 1),
             'firebase_otp_verification' => (int)($settings['firebase_otp_verification'] ?? 0),
             'centralize_login' => [
+                'web_registration_form_status' => (int) ($settings['web_registration_form_status'] ?? $settings['manual_login_status'] ?? 0),
                 'manual_login_status' => (int)($settings['manual_login_status'] ?? 0),
                 'otp_login_status' => (int)($settings['otp_login_status'] ?? 0),
                 'social_login_status' => (int)($settings['social_login_status'] ?? 0),

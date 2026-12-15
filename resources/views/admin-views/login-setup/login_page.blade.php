@@ -116,6 +116,18 @@
                                 </div>
                             </div>
                         </div>
+                        <div class="card card-body mt-3">
+                            <div class="custom-checkbox custom-control">
+                                <input type="hidden" name="web_registration_form_status" value="0">
+                                <input class="custom-control-input" type="checkbox" name="web_registration_form_status"
+                                       id="customer-web-registration" value="1"
+                                       @checked((int) old('web_registration_form_status', $data['web_registration_form_status'] ?? $data['manual_login_status'] ?? 0) === 1)>
+                                <label class="custom-control-label" for="customer-web-registration">
+                                    {{ __('web_registration.title') }}
+                                </label>
+                                <p class="fs-12 mt-1 mb-0">{{ __('web_registration.description') }}</p>
+                            </div>
+                        </div>
                         <div class="card card-body mt-3 social-media-login-container" style="display: {{ (isset($data['social_login_status']) && $data['social_login_status'] == '1')? '':'none' }}" id="social-login-area">
                             <div class="d-flex align-items-center justify-content-between gap-3 flex-wrap mb-20">
                                 <div class="flex-grow-1">

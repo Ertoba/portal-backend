@@ -1867,6 +1867,7 @@ class BusinessSettingsController extends Controller
     {
         $data = Helpers::get_business_settings_many([
             'manual_login_status',
+            'web_registration_form_status',
             'otp_login_status',
             'social_login_status',
             'google_login_status',
@@ -2002,6 +2003,10 @@ class BusinessSettingsController extends Controller
             'phone_verification_status' => $phone_verification_status ? 1 : 0,
             'send_otp_via' => $request['send_otp_via'] ?? 'sms',
         ];
+
+        if ($request->has('web_registration_form_status')) {
+            $settings['web_registration_form_status'] = $request->boolean('web_registration_form_status') ? 1 : 0;
+        }
 
         foreach ($settings as $key => $value) {
             Helpers::businessUpdateOrInsert(['key' => $key], ['value' => $value]);
