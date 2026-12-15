@@ -111,7 +111,7 @@ jobs:
           vendor/bin/phpunit --no-coverage
           tests/Unit/KeepzStatusIdentityTest.php tests/Unit/KeepzVerifiedFailureTest.php
           tests/Unit/KeepzFailureFinalizerTest.php tests/Unit/KeepzAttemptStateTest.php
-          tests/Unit/KeepzWebCheckoutAccessTest.php tests/Unit/CheckoutReservationServiceTest.php
+          tests/Unit/KeepzWebCheckoutAccessTest.php tests/Unit/KeepzHostedDeclineTrialTest.php tests/Unit/CheckoutReservationServiceTest.php
           tests/Unit/PaymentGatewayVisibilityTest.php tests/Feature/DeliveryManCashPaymentStatusTest.php
           tests/Feature/CheckoutPaymentRecoveryStatusTest.php tests/Feature/CheckoutRecoverySafetyTest.php
           tests/Feature/CheckoutIdempotencyWebTest.php tests/Feature/KeepzOrderSettlementTest.php

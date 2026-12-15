@@ -7,6 +7,7 @@ use App\Models\DisbursementWithdrawalMethod;
 use App\Models\Order;
 use App\Models\PaymentRequest;
 use App\Support\Payment\KeepzFailureFinalizer;
+use App\Support\Payment\KeepzHostedDeclineTrial;
 use App\Support\Payment\KeepzStatusIdentity;
 use App\Support\Payment\KeepzVerifiedFailure;
 use App\Support\Payment\KeepzCashCollectionSettlement;
@@ -294,7 +295,7 @@ class KeepzPaymentController extends Controller
 
         // Validate the split once. A hosted fallback after a direct request
         // must never be classified as an unsent attempt.
-        $payload = $this->buildCreateOrderPayload($payment);
+        $payload = $this->buildCreateOrderPayload($payment, $directOptions === []);
         $response = $this->createKeepzOrder($payment, $payload + $directOptions);
         $redirectUrl = $this->redirectUrlFromResponse($response);
         $usedHostedFallback = false;
@@ -459,7 +460,7 @@ class KeepzPaymentController extends Controller
         return $this->sendEncryptedRequest('POST', '/api/integrator/order', $payload, $payment);
     }
 
-    private function buildCreateOrderPayload(PaymentRequest $payment): array
+    private function buildCreateOrderPayload(PaymentRequest $payment, bool $hostedCheckout = true): array
     {
         $payload = [
             'amount' => round((float) $payment->payment_amount, 2),
@@ -469,10 +470,19 @@ class KeepzPaymentController extends Controller
             'integratorOrderId' => (string) $payment->id,
             'currency' => strtoupper($payment->currency_code ?? 'GEL'),
             'successRedirectUri' => $this->paymentRoute('keepz.success', ['payment_id' => $payment->id]),
-            'failRedirectUri' => $this->paymentRoute('keepz.fail', ['payment_id' => $payment->id]),
             'callbackUri' => $this->paymentRoute('keepz.callback', ['payment_id' => $payment->id]),
             'language' => 'KA',
         ];
+
+        if (!KeepzHostedDeclineTrial::omitFailureRedirect(
+            (bool) config('checkout_payments.keepz_hosted_decline_trial'),
+            $this->isLiveMode,
+            (string) app()->environment(),
+            (string) $payment->attribute,
+            $hostedCheckout
+        )) {
+            $payload['failRedirectUri'] = $this->paymentRoute('keepz.fail', ['payment_id' => $payment->id]);
+        }
 
         if ($this->shouldSplitPayment($payment)) {
             $splitDetails = $this->buildSplitDetails($payment);
