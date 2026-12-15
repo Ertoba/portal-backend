@@ -35,7 +35,8 @@
         </div>
         <div class="row g-3 mb-3">
             <div class="col-xl-8">
-                <form id="banner_form" class="custom-validation" data-ajax="true">
+                <form id="banner_form" method="post" action="{{ route('admin.banner.store') }}" enctype="multipart/form-data">
+                    @csrf
                     @include('admin-views.banner.partials._form', [
                         'banner' => null,
                         'isServiceModule' => $isServiceModule,
@@ -250,7 +251,6 @@
         'isEdit' => false,
         'itemSourceUrl' => $isServiceModule ? route('admin.service.get-services') : url('/') . '/admin/item/get-items',
         'storeSourceUrl' => route('admin.store.get-stores'),
-        'submitUrl' => route('admin.banner.store'),
         'redirectUrl' => route('admin.banner.add-new'),
         'successMessage' => translate('Added successfully'),
         'ownerPlaceholder' => $isServiceModule ? translate('Select provider') : translate('Select store'),
@@ -265,5 +265,5 @@
 
         window.bannerFormConfig = @json($bannerFormConfig);
     </script>
-    <script src="{{asset('public/assets/admin')}}/js/view-pages/banner-form.js"></script>
+    <script src="{{ asset('public/assets/admin/js/view-pages/banner-form.js') }}?v={{ filemtime(public_path('assets/admin/js/view-pages/banner-form.js')) }}"></script>
 @endpush

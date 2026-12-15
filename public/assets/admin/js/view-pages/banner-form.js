@@ -3,6 +3,15 @@
 (function () {
     var config = window.bannerFormConfig || {};
     var lang = config.lang || {};
+    var itemRequest;
+
+    function showError(message) {
+        $("#banner-submit-error").text(message).prop("hidden", false).trigger("focus");
+    }
+
+    function clearError() {
+        $("#banner-submit-error").prop("hidden", true).empty();
+    }
 
     function zoneValue() {
         var value = $("#zone").val();
@@ -55,27 +64,28 @@
     }
 
     function loadItems(selectedId) {
-        if (!config.itemSourceUrl) {
+        if (itemRequest) {
+            itemRequest.abort();
+        }
+
+        var zone = zoneValue();
+        var $items = $("#choice_item").empty().prop("disabled", true).trigger("change");
+
+        if (!zone || !config.itemSourceUrl) {
             return;
         }
 
-        var url = config.itemSourceUrl + "?module_id=" + config.moduleId;
-        var zone = zoneValue();
-
-        if (zone) {
-            url += "&zone_id=" + zone;
-        }
-
+        var query = { module_id: config.moduleId, zone_id: zone };
         if (selectedId) {
-            url += "&data[]=" + selectedId;
+            query.data = [selectedId];
         }
 
-        $.get({
-            url: url,
+        itemRequest = $.get({
+            url: config.itemSourceUrl,
+            data: query,
             dataType: "json",
             success: function (data) {
-                $("#choice_item").empty().append(data.options).trigger("change");
-                paintLinkFact();
+                $items.html(data.options).val(selectedId || null).prop("disabled", false).trigger("change");
             }
         });
     }
@@ -109,6 +119,7 @@
     }
 
     $(function () {
+        $("#banner_form").prop("noValidate", true).on("submit", submitBanner);
         initSelect2();
         paintTarget();
         loadItems(config.selectedItemId);
@@ -148,6 +159,7 @@
     });
 
     $(document).on("reset", "#banner_form", function () {
+        clearError();
         if (config.isEdit) {
             window.location.reload();
             return;
@@ -162,71 +174,104 @@
         }, 0);
     });
 
-    $(document).on("submit", "#banner_form", function (event) {
+    function submitBanner(event) {
+        var fileValidationBlocked = event.isDefaultPrevented();
         event.preventDefault();
 
         var $form = $(this);
+        var $button = $form.find('button[type="submit"]');
+        if ($button.prop("disabled")) {
+            return;
+        }
 
-        if (!$form.valid()) {
-            return false;
+        clearError();
+        var messages = $("#banner-submit-error").data();
+        var image = this.elements.image;
+        var maxBytes = Number(image.dataset.maxSize) * 1024 * 1024;
+        if (!$.trim($("#default_title").val())) {
+            showError(messages.title);
+            return;
+        }
+        if (image.required && !image.files.length) {
+            showError(messages.image);
+            return;
+        }
+        if (maxBytes > 0 && image.files.length && image.files[0].size > maxBytes) {
+            showError(messages.size);
+            return;
+        }
+        if (fileValidationBlocked) {
+            showError(image.fileValidator?.errorElement?.textContent || messages.failed);
+            return;
+        }
+        if (!zoneValue()) {
+            showError(messages.zone);
+            return;
         }
 
         var type = selectedType();
-
         if (type === "store_wise" && !$("#store_id").val()) {
-            toastr.error(lang.selectStore, { CloseButton: true, ProgressBar: true });
-            return false;
+            showError(lang.selectStore);
+            return;
         }
 
-        if (type === "item_wise" && !optionText($("#choice_item"))) {
-            toastr.error(lang.selectItem, { CloseButton: true, ProgressBar: true });
-            return false;
+        if (type === "item_wise" && ($("#choice_item").prop("disabled") || !optionText($("#choice_item")))) {
+            showError(lang.selectItem);
+            return;
         }
 
-        var $button = $form.find('button[type="submit"]');
-
-        if ($button.prop("disabled")) {
-            return false;
-        }
+        var form = this;
+        var saved = false;
 
         $button.prop("disabled", true);
+        $form.attr("aria-busy", "true");
+        $("#loading").show();
 
-        $.ajaxSetup({
-            headers: { "X-CSRF-TOKEN": $('meta[name="csrf-token"]').attr("content") }
-        });
-
-        $.post({
-            url: config.submitUrl,
-            data: new FormData(this),
-            cache: false,
+        $.ajax({
+            url: form.action,
+            method: form.method,
+            data: new FormData(form),
+            dataType: "json",
             contentType: false,
             processData: false,
-            beforeSend: function () {
-                $("#loading").show();
-            },
             success: function (data) {
-                if (data.errors) {
-                    $button.prop("disabled", false);
-
-                    for (var i = 0; i < data.errors.length; i++) {
-                        toastr.error(data.errors[i].message, { CloseButton: true, ProgressBar: true });
-                    }
-
+                if (data && data.errors) {
+                    showError(validationMessage(data) || messages.failed);
                     return;
                 }
 
-                toastr.success(config.successMessage, { CloseButton: true, ProgressBar: true });
-
+                saved = true;
+                toastr.success(config.successMessage);
                 setTimeout(function () {
                     window.location.href = config.redirectUrl;
                 }, 2000);
             },
-            error: function () {
-                $button.prop("disabled", false);
+            error: function (xhr) {
+                if (xhr.status === 401 || xhr.status === 419) {
+                    showError(messages.expired);
+                } else if (xhr.status === 413) {
+                    showError(messages.size);
+                } else {
+                    showError(validationMessage(xhr.responseJSON) || messages.failed);
+                }
             },
             complete: function () {
                 $("#loading").hide();
+                $form.removeAttr("aria-busy");
+                if (!saved) {
+                    $button.prop("disabled", false);
+                }
             }
         });
-    });
+    }
+
+    function validationMessage(data) {
+        var errors = data && data.errors;
+        if (Array.isArray(errors)) {
+            return errors.map(function (error) { return error.message; }).join(" ");
+        }
+        if (errors) {
+            return Object.values(errors).flat().join(" ");
+        }
+    }
 })();

@@ -200,6 +200,13 @@
     </div>
 
     <div class="tps-card__foot">
+        <div id="banner-submit-error" class="alert alert-danger w-100 mb-0" role="alert" tabindex="-1" hidden
+             data-title="{{ translate('Default data is required') }}"
+             data-image="{{ translate('The image field is required.') }}"
+             data-size="{{ translate('File size is larger') }}"
+             data-zone="{{ translate('messages.Select a zone') }}"
+             data-expired="{{ translate('Your session has expired. Please log in again.') }}"
+             data-failed="{{ translate('Something went wrong while saving') }}"></div>
         <span class="tps-foot-note">{{ translate('The banner is live as soon as it is saved. Switch it off in the list to take it down.') }}</span>
         <button type="reset" id="reset_btn" class="btn btn--reset">
             <i class="tio-refresh"></i> {{ translate('messages.Reset') }}
