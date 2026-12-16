@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths:
       - "app/Http/Controllers/KeepzPaymentController.php"
+      - "app/Traits/Processor.php"
+      - "app/Http/Requests/Customer/Wallet/FundStoreRequest.php"
+      - "app/Services/Payment/WalletPaymentService.php"
+      - "resources/views/payment-views/keepz-wallet-return.blade.php"
+      - "tests/Feature/CustomerWalletPaymentStatusTest.php"
       - "app/Http/Controllers/Api/V1/DeliveryMan/Wallet/WalletController.php"
       - "app/Services/DeliveryMan/DeliveryManWalletService.php"
       - "app/Services/CheckoutPaymentRecoveryService.php"
@@ -37,6 +42,11 @@ on:
   pull_request:
     paths:
       - "app/Http/Controllers/KeepzPaymentController.php"
+      - "app/Traits/Processor.php"
+      - "app/Http/Requests/Customer/Wallet/FundStoreRequest.php"
+      - "app/Services/Payment/WalletPaymentService.php"
+      - "resources/views/payment-views/keepz-wallet-return.blade.php"
+      - "tests/Feature/CustomerWalletPaymentStatusTest.php"
       - "app/Http/Controllers/Api/V1/DeliveryMan/Wallet/WalletController.php"
       - "app/Services/DeliveryMan/DeliveryManWalletService.php"
       - "app/Services/CheckoutPaymentRecoveryService.php"
@@ -84,6 +94,10 @@ jobs:
       - name: Lint Keepz payment source and tests
         run: |
           php -l app/Http/Controllers/KeepzPaymentController.php
+          php -l app/Traits/Processor.php
+          php -l app/Http/Requests/Customer/Wallet/FundStoreRequest.php
+          php -l app/Services/Payment/WalletPaymentService.php
+          php -l tests/Feature/CustomerWalletPaymentStatusTest.php
           php -l app/Services/KeepzGatewayLifecycleService.php
           php -l app/Support/Payment/KeepzStatusIdentity.php
           php -l tests/Unit/KeepzStatusIdentityTest.php
@@ -116,3 +130,4 @@ jobs:
           tests/Feature/CheckoutPaymentRecoveryStatusTest.php tests/Feature/CheckoutRecoverySafetyTest.php
           tests/Feature/CheckoutIdempotencyWebTest.php tests/Feature/KeepzOrderSettlementTest.php
           tests/Feature/CheckoutWebIntentTest.php tests/Unit/CheckoutCartGuardTest.php
+          tests/Feature/CustomerWalletPaymentStatusTest.php
