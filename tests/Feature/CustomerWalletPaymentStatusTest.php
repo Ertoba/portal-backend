@@ -45,6 +45,8 @@ final class CustomerWalletPaymentStatusTest extends TestCase
             $table->uuid('id')->primary();
             $table->boolean('is_paid')->default(false);
             $table->string('payment_method')->default('keepz');
+            $table->string('payment_platform')->nullable();
+            $table->text('external_redirect_link')->nullable();
             $table->string('payer_id')->default('1');
             $table->string('attribute_id')->default('1');
             $table->string('attribute')->default('wallet_payments');
@@ -91,6 +93,23 @@ final class CustomerWalletPaymentStatusTest extends TestCase
     {
         DB::table('payment_requests')->insert(['id' => self::PAYMENT_ID] + $overrides);
         return PaymentRequest::findOrFail(self::PAYMENT_ID);
+    }
+
+    public function test_native_wallet_browser_return_does_not_expose_payment_reference(): void
+    {
+        $payment = $this->payment([
+            'is_paid' => true,
+            'payment_platform' => 'app',
+            'external_redirect_link' => 'mili-customer://payment-return/wallet',
+            'transaction_id' => 'private-reference',
+        ]);
+        $response = app(KeepzPaymentController::class)->payment_response($payment, 'success');
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertStringContainsString('mili-customer://payment-return/wallet', $response->getContent());
+        $this->assertStringNotContainsString('private-reference', $response->getContent());
+        $this->assertStringNotContainsString('token=', $response->getContent());
+        $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
     }
 
     private function ledger(array $overrides = []): void

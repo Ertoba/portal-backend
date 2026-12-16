@@ -12,6 +12,7 @@ use Illuminate\Routing\Redirector;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\App;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Response;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Storage;
 
@@ -76,9 +77,20 @@ trait  Processor
         return Helpers::update($dir,$old_image, $format,$image);
     }
 
-    public function payment_response($payment_info, $payment_flag): Application|JsonResponse|Redirector|RedirectResponse|\Illuminate\Contracts\Foundation\Application
+    public function payment_response($payment_info, $payment_flag): Application|JsonResponse|Redirector|RedirectResponse|Response|\Illuminate\Contracts\Foundation\Application
     {
         $payment_info = PaymentRequest::find($payment_info->id);
+        // The opt-in native Keepz wallet return is only a wake-up signal.
+        // Do not expose the payment reference or success flag to a URL handler.
+        if ($payment_info->payment_platform === 'app'
+            && $payment_info->payment_method === 'keepz'
+            && $payment_info->attribute === 'wallet_payments'
+            && $payment_info->external_redirect_link === 'mili-customer://payment-return/wallet') {
+            return response()->view('payment-views.keepz-wallet-return', [], 200, [
+                'Cache-Control' => 'no-store',
+                'Referrer-Policy' => 'no-referrer',
+            ]);
+        }
         $token_string = 'payment_method=' . $payment_info->payment_method . '&&attribute_id=' . $payment_info->attribute_id . '&&transaction_reference=' . $payment_info->transaction_id;
         if (in_array($payment_info->payment_platform, ['web', 'app']) && $payment_info['external_redirect_link'] != null) {
             return redirect(PaymentReturnUrl::withResult($payment_info['external_redirect_link'], $payment_flag, base64_encode($token_string)));

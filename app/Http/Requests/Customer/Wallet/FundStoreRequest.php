@@ -11,6 +11,7 @@ class FundStoreRequest extends BaseRequest
         return [
             'amount' => 'required|numeric|min:1',
             'payment_method' => 'required',
+            'native_keepz_return' => 'sometimes|boolean',
         ];
     }
 
@@ -20,6 +21,7 @@ class FundStoreRequest extends BaseRequest
             'amount' => $this->input('amount'),
             'payment_method' => $this->input('payment_method'),
             'payment_platform' => $this->input('payment_platform'),
+            'native_keepz_return' => $this->boolean('native_keepz_return'),
             'callback' => $this->has('callback') ? $this->input('callback') : session('callback'),
         ];
     }

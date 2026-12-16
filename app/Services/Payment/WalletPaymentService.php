@@ -40,6 +40,10 @@ class WalletPaymentService extends BaseService
         $wallet->payment_method = $data['payment_method'];
         $wallet->save();
 
+        $nativeKeepzReturn = ($data['native_keepz_return'] ?? false) === true
+            && ($data['payment_platform'] ?? null) === 'app'
+            && $data['payment_method'] === 'keepz';
+
         return $this->paymentRedirectLink($customer, [
             'success_hook' => self::SUCCESS_HOOK,
             'failure_hook' => self::FAILURE_HOOK,
@@ -49,7 +53,9 @@ class WalletPaymentService extends BaseService
             'amount' => $data['amount'],
             'payment_method' => $data['payment_method'],
             'payment_platform' => $data['payment_platform'] ?? null,
-            'callback' => $data['callback'] ?? null,
+            'callback' => $nativeKeepzReturn
+                ? 'mili-customer://payment-return/wallet'
+                : ($data['callback'] ?? null),
         ]);
     }
 }
