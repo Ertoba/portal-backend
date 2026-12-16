@@ -91,6 +91,15 @@ trait  Processor
                 'Referrer-Policy' => 'no-referrer',
             ]);
         }
+        if ($payment_info->payment_platform === 'app'
+            && $payment_info->payment_method === 'keepz'
+            && in_array($payment_info->attribute, ['order', 'order_place'], true)
+            && $payment_info->external_redirect_link === 'mili-customer://payment-return/checkout-order') {
+            return response()->view('payment-views.keepz-order-return', [], 200, [
+                'Cache-Control' => 'no-store',
+                'Referrer-Policy' => 'no-referrer',
+            ]);
+        }
         $token_string = 'payment_method=' . $payment_info->payment_method . '&&attribute_id=' . $payment_info->attribute_id . '&&transaction_reference=' . $payment_info->transaction_id;
         if (in_array($payment_info->payment_platform, ['web', 'app']) && $payment_info['external_redirect_link'] != null) {
             return redirect(PaymentReturnUrl::withResult($payment_info['external_redirect_link'], $payment_flag, base64_encode($token_string)));

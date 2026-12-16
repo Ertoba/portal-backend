@@ -474,7 +474,10 @@ class KeepzPaymentController extends Controller
             'language' => 'KA',
         ];
 
-        if (!KeepzHostedDeclineTrial::omitFailureRedirect(
+        $nativeOrderReturn = $payment->payment_platform === 'app'
+            && in_array($payment->attribute, ['order', 'order_place'], true)
+            && $payment->external_redirect_link === 'mili-customer://payment-return/checkout-order';
+        if ($nativeOrderReturn || !KeepzHostedDeclineTrial::omitFailureRedirect(
             (bool) config('checkout_payments.keepz_hosted_decline_trial'),
             (bool) config('checkout_payments.keepz_stay_on_decline_live'),
             $this->isLiveMode,

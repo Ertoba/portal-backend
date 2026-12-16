@@ -59,7 +59,10 @@ class PaymentController extends Controller
                 return response()->json(['state' => $order?->payment_status === 'paid' ? 'paid' : 'blocked', 'message' => 'This order cannot start another payment.'], 409);
             }
             $callback = $request->input('callback');
-            if ($callback !== null && KeepzWebUrls::legacyReturnUrl($callback, (int) $order->id) === null) {
+            if ($callback !== null
+                && !($request->attributes->get('mili_native_keepz_order_return') === true
+                    && $callback === 'mili-customer://payment-return/checkout-order')
+                && KeepzWebUrls::legacyReturnUrl($callback, (int) $order->id) === null) {
                 return response()->json(['message' => 'Invalid payment return address.'], 422);
             }
             app(CheckoutReservationService::class)->register($order);
@@ -83,7 +86,7 @@ class PaymentController extends Controller
 
     private function buildPayment(Request $request)
     {
-        if ($request->has('callback')) {
+        if ($request->has('callback') && !$request->attributes->get('mili_native_keepz_order_return')) {
             Order::where(['id' => $request->order_id])->update(['callback' => $request['callback']]);
         }
 
@@ -190,6 +193,10 @@ class PaymentController extends Controller
             'payment_method' => 'keepz',
             'payment_platform' => 'app',
         ]);
+        if ($request->boolean('native_keepz_order_return')) {
+            $request->attributes->set('mili_native_keepz_order_return', true);
+            $request->merge(['callback' => 'mili-customer://payment-return/checkout-order']);
+        }
 
         $redirect = $this->payment($request);
         if (!method_exists($redirect, 'getTargetUrl')) {

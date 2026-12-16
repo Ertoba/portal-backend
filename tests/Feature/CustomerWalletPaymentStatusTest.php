@@ -112,6 +112,23 @@ final class CustomerWalletPaymentStatusTest extends TestCase
         $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
     }
 
+    public function test_native_order_return_does_not_disclose_result_or_reference(): void
+    {
+        $payment = $this->payment([
+            'attribute' => 'order',
+            'payment_platform' => 'app',
+            'external_redirect_link' => 'mili-customer://payment-return/checkout-order',
+            'transaction_id' => 'private-order-reference',
+        ]);
+        foreach (['success', 'fail'] as $hint) {
+            $response = app(KeepzPaymentController::class)->payment_response($payment, $hint);
+            $this->assertSame(200, $response->getStatusCode());
+            $this->assertStringContainsString('mili-customer://payment-return/checkout-order', $response->getContent());
+            $this->assertStringNotContainsString('private-order-reference', $response->getContent());
+            $this->assertStringNotContainsString('flag=', $response->getContent());
+        }
+    }
+
     private function ledger(array $overrides = []): void
     {
         DB::table('wallet_transactions')->insert($overrides + [
