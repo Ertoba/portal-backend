@@ -10,12 +10,12 @@ use Illuminate\Support\Arr;
 
 class OrderResource extends BaseResource
 {
-    private const DROPPED_RELATIONS = ['details', 'order_pro_discount'];
+    private const DROPPED_FIELDS = ['details', 'order_pro_discount', 'otp'];
 
     public function toArray(Request $request): array
     {
         $order = $this->resource;
-        $dropped = $order->store ? array_merge(self::DROPPED_RELATIONS, ['store']) : self::DROPPED_RELATIONS;
+        $dropped = $order->store ? array_merge(self::DROPPED_FIELDS, ['store']) : self::DROPPED_FIELDS;
 
         return array_merge(
             Arr::except($order->toArray(), $dropped),

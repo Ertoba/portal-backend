@@ -789,37 +789,13 @@ class OrderService extends BaseService
             ->first();
     }
 
-    public function findForOtp(array $filters = [], bool $deliveryManConfirms = false): ?Order
+    public function findForOtp(array $filters): ?Order
     {
         return $this->deliveryManOrderQuery($filters)
-            ->when(
-                $deliveryManConfirms,
-                fn ($query) => $query->whereIn('order_status', ['pending', 'confirmed', 'processing', 'handover', 'picked_up']),
-                fn ($query) => $query->where(fn ($inner) => $inner
-                    ->whereIn('order_status', ['confirmed', 'processing', 'handover', 'picked_up'])
-                    ->orWhere('order_type', 'parcel'))
-            )
+            ->where('order_status', 'picked_up')
+            ->whereNotNull('delivery_man_id')
             ->dmOrder()
             ->first();
-    }
-
-    public function sendOtpToCustomer(Order $order): bool
-    {
-        $fcmToken = $order->is_guest == 0 ? $order?->customer?->cm_firebase_token : $order?->guest?->fcm_token;
-
-        try {
-            if ($fcmToken && SendNotification::channelEnabled('customer', 'customer_delivery_verification', 'push_notification_status')) {
-                $data = NotificationMessages::orderReadyOtp($order);
-
-                SendNotification::sendToDevice($fcmToken, $data);
-
-                app(UserNotificationService::class)->record($order->user_id, $data);
-            }
-        } catch (\Exception $exception) {
-            return false;
-        }
-
-        return true;
     }
 
     public function findStatusChangeable(array $filters = []): ?Order
@@ -932,13 +908,15 @@ class OrderService extends BaseService
         } elseif ($order->order_type === 'parcel' && $status === 'handover') {
             $order->confirmed = now();
             $order->processing = now();
-        } elseif ($order->order_type !== 'parcel' && $status === 'picked_up') {
-            Helpers::sendOrderDeliveryVerificationOtp($order);
         }
 
         $order->order_status = $status;
         $order[$status] = now();
         $order->save();
+
+        if ($status === 'picked_up' && $order->wasChanged('order_status')) {
+            app(OrderDeliveryOtp::class)->send($order, onPickup: true);
+        }
 
         SendNotification::sendOrderNotifications($order);
 
@@ -1633,8 +1611,12 @@ class OrderService extends BaseService
             return $this->failure(403, 'delivery-man', translate('messages.Order can not cancle after confirm'));
         }
 
-        if (BusinessRules::deliveryVerificationEnabled() && $status === 'delivered' && $order->otp != ($data['otp'] ?? null)) {
-            return $this->failure(406, 'otp', translate('Otp Not matched'));
+        if (in_array($status, ['picked_up', 'delivered'], true) && in_array($order->order_status, self::CLOSED_STATUSES, true)) {
+            return $this->failure(403, 'status', translate('No data found'));
+        }
+
+        if ($status === 'delivered' && BusinessRules::deliveryVerificationEnabled() && !OrderDeliveryOtp::matches($order, $data['otp'] ?? null)) {
+            return $this->failure(406, 'otp', translate('OTP does not match'));
         }
 
         return null;

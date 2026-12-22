@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1\DeliveryMan\Order;
 
-use App\Support\Settings\BusinessRules;
+use App\Services\Order\OrderDeliveryOtp;
 use App\Http\Controllers\Api\BaseApiController;
 use App\Http\Requests\DeliveryMan\Order\OrderAcceptRequest;
 use App\Http\Requests\DeliveryMan\Order\OrderIdRequest;
@@ -109,7 +109,7 @@ class OrderController extends BaseApiController
         }
 
         if ($order->order_type === 'parcel') {
-            return $this->responseFormatter(config('response.default_200'), (new ParcelOrderResource($order))->toArray($request));
+            return $this->responseFormatter(config('response.default_200'), (new ParcelOrderResource($order, except: ['store', 'otp']))->toArray($request));
         }
 
         if ($order->prescription_order == 1) {
@@ -162,21 +162,19 @@ class OrderController extends BaseApiController
         return $this->responseFormatter(['message' => translate('Payment status updated')] + config('response.default_update_200'));
     }
 
-    public function sendOtp(OrderIdRequest $request): JsonResponse
+    public function sendOtp(OrderIdRequest $request, OrderDeliveryOtp $otp): JsonResponse
     {
-        $deliveryMan = $this->deliveryMan();
-
-        $order = $this->orderService->findForOtp(
-            ['order_id' => $request->input('order_id'), 'delivery_man_id' => $deliveryMan->id],
-            BusinessRules::deliverymanConfirmsOrder() && $deliveryMan->type === 'zone_wise'
-        );
+        $order = $this->orderService->findForOtp([
+            'order_id' => $request->input('order_id'),
+            'delivery_man_id' => $this->deliveryManId(),
+        ]);
 
         if (! $order) {
             return $this->errorResponse(config('response.default_404'), translate('No data found'), 'order');
         }
 
-        if (! $this->orderService->sendOtpToCustomer($order)) {
-            return $this->errorResponse(config('response.forbidden_403'), translate('messages.push_notification_failed'), 'otp');
+        if (! $otp->send($order)) {
+            return $this->errorResponse(config('response.forbidden_403'), __('notifications.delivery_code_send_failed'), 'otp');
         }
 
         return $this->responseFormatter(config('response.default_200'));

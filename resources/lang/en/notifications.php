@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'delivery_code_send_failed' => 'Could not send the delivery code. Please try again.',
     'order_title' => 'Order notification',
     'otp_title' => 'Order ready to be delivered',
     'otp_body' => 'Your order is ready to be delivered. Please share your OTP with the courier. OTP: :otp, Order ID: :order_id',

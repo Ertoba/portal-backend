@@ -19,10 +19,11 @@ class SendNotification
         return OrderNotifier::notify($order);
     }
 
-    public static function sendToDevice(mixed $token, array $data, ?string $webPushLink = null): void
+    /** True means dispatch was accepted, not that the device received it. */
+    public static function sendToDevice(mixed $token, array $data, ?string $webPushLink = null): bool
     {
         $data = NotificationLocale::forCustomerToken($token, $data);
-        self::deliver(self::deviceMessage((string) $token, $data, $webPushLink), ['kind' => 'device']);
+        return self::deliver(self::deviceMessage((string) $token, $data, $webPushLink), ['kind' => 'device']);
     }
 
     public static function pushToPanel(mixed $token, array $data, ?string $webPushLink = null): void
@@ -284,13 +285,13 @@ class SendNotification
             ]);
     }
 
-    private static function deliver(FcmMessage $message, array $context): void
+    private static function deliver(FcmMessage $message, array $context): bool
     {
         if (! $message->isBroadcast() && ! FcmTokenResolver::isUsable($message->target())) {
-            return;
+            return false;
         }
 
-        self::guard(
+        return self::guard(
             fn () => self::afterResponse(SendPushNotification::dispatch($message->toArray(), $context + ['lane' => 'push'])),
             $context,
         );
@@ -303,14 +304,16 @@ class SendNotification
         }
     }
 
-    private static function guard(callable $dispatch, array $context): void
+    private static function guard(callable $dispatch, array $context): bool
     {
         try {
             $dispatch();
+            return true;
         } catch (\Throwable $exception) {
             Log::channel(NotificationConfig::logChannel())->error('notification.dispatch_failed', $context + [
                 'error' => $exception->getMessage(),
             ]);
+            return false;
         }
     }
 

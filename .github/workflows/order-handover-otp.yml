@@ -5,6 +5,14 @@ on:
     branches: [main]
     paths:
       - "app/Services/Order/OrderOtpGenerator.php"
+      - "app/Services/Order/OrderDeliveryOtp.php"
+      - "app/Services/Order/OrderService.php"
+      - "app/Http/Controllers/Api/V1/DeliveryMan/Order/OrderController.php"
+      - "app/Http/Controllers/Admin/OrderController.php"
+      - "app/Http/Resources/DeliveryMan/Order/OrderResource.php"
+      - "app/CentralLogics/Helpers.php"
+      - "app/Support/Notification/SendNotification.php"
+      - "tests/Unit/OrderDeliveryOtpTest.php"
       - "app/Traits/Order/PlaceNewOrderTrait.php"
       - "app/Http/Controllers/Admin/POSController.php"
       - "app/Http/Controllers/Vendor/POSController.php"
@@ -13,6 +21,14 @@ on:
   pull_request:
     paths:
       - "app/Services/Order/OrderOtpGenerator.php"
+      - "app/Services/Order/OrderDeliveryOtp.php"
+      - "app/Services/Order/OrderService.php"
+      - "app/Http/Controllers/Api/V1/DeliveryMan/Order/OrderController.php"
+      - "app/Http/Controllers/Admin/OrderController.php"
+      - "app/Http/Resources/DeliveryMan/Order/OrderResource.php"
+      - "app/CentralLogics/Helpers.php"
+      - "app/Support/Notification/SendNotification.php"
+      - "tests/Unit/OrderDeliveryOtpTest.php"
       - "app/Traits/Order/PlaceNewOrderTrait.php"
       - "app/Http/Controllers/Admin/POSController.php"
       - "app/Http/Controllers/Vendor/POSController.php"
@@ -38,6 +54,8 @@ jobs:
       - name: PHP syntax
         run: |
           php -l app/Services/Order/OrderOtpGenerator.php
+          php -l app/Services/Order/OrderDeliveryOtp.php
+          php -l tests/Unit/OrderDeliveryOtpTest.php
           php -l app/Traits/Order/PlaceNewOrderTrait.php
           php -l app/Http/Controllers/Admin/POSController.php
           php -l app/Http/Controllers/Vendor/POSController.php
@@ -48,4 +66,4 @@ jobs:
           APP_ENV: testing
           DB_CONNECTION: sqlite
           DB_DATABASE: ":memory:"
-        run: vendor/bin/phpunit tests/Unit/OrderOtpGeneratorTest.php
+        run: vendor/bin/phpunit tests/Unit/OrderOtpGeneratorTest.php tests/Unit/OrderDeliveryOtpTest.php tests/Unit/NotificationLocaleTest.php

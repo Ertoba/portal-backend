@@ -48,6 +48,7 @@ use App\Support\Notification\NotificationMessages;
 use App\Support\Notification\NotificationText;
 use Illuminate\Support\Facades\Log;
 use App\Services\Order\OrderService;
+use App\Services\Order\OrderDeliveryOtp;
 
 class OrderController extends Controller
 {
@@ -686,15 +687,16 @@ class OrderController extends Controller
                 app(OrderTransactionService::class)->refundBeforeDelivered($order);
             }
         }
-        else if ( $order->order_type != 'parcel' && in_array($request->order_status, ['picked_up']) ) {
-            Helpers::sendOrderDeliveryVerificationOtp($order);
-        }
         $order->order_status = $request->order_status;
         if($request->order_status == 'processing') {
             $order->processing_time = ($request?->processing_time) ? $request->processing_time : explode('-', $order['store']['delivery_time'])[0];
         }
         $order[$request->order_status] = now();
         $order->save();
+
+        if ($order->order_status === 'picked_up' && $order->wasChanged('order_status')) {
+            app(OrderDeliveryOtp::class)->send($order, onPickup: true);
+        }
 
         if (!SendNotification::sendOrderNotifications($order)) {
             Toastr::warning(translate('messages.Push notification failed'));

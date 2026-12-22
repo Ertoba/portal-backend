@@ -2413,14 +2413,22 @@ class Helpers
 
     public static function sendOrderDeliveryVerificationOtp($order)
     {
-        if (SendNotification::channelEnabled('customer', 'customer_delivery_verification_otp', 'sms_status')) {
-            $address = json_decode($order->delivery_address, true);
-            $phone = $order->is_guest ? data_get($address, 'contact_person_number') : $order?->customer?->phone;
-
-            $response = Sms::deliver($phone, $order->otp);
+        if (!SendNotification::channelEnabled('customer', 'customer_delivery_verification_otp', 'sms_status')) {
+            return null;
         }
 
-        return $response ?? null;
+        // For a parcel the delivery address is the pickup contact, not the recipient.
+        $phone = match (true) {
+            $order->order_type === 'parcel' => data_get($order->receiver_details, 'contact_person_number'),
+            (bool) $order->is_guest => data_get(json_decode($order->delivery_address ?? '', true), 'contact_person_number'),
+            default => $order->customer?->phone,
+        };
+
+        if (!is_scalar($phone) || !preg_match('/^\+?[0-9]{7,15}$/D', preg_replace('/[\s()-]/', '', (string) $phone))) {
+            return null;
+        }
+
+        return Sms::deliver($phone, $order->otp);
     }
 
     private static function brandAssetSetting(string $key)
