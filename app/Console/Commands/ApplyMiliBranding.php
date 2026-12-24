@@ -21,8 +21,8 @@ class ApplyMiliBranding extends Command
     public function handle(): int
     {
         $assets = [
-            'logo' => ['source' => public_path('assets/admin/img/6m-logo.png'), 'file' => 'mili-logo-20261013.png'],
-            'icon' => ['source' => public_path('assets/admin/img/favicon.png'), 'file' => 'mili-icon-20261013.png'],
+            'logo' => ['source' => public_path('assets/admin/img/6m-logo.png'), 'file' => 'mili-logo-28c.png'],
+            'icon' => ['source' => public_path('assets/admin/img/favicon.png'), 'file' => 'mili-icon-28c.png'],
         ];
 
         foreach ($assets as $key => $data) {

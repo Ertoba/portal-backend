@@ -31,7 +31,7 @@ $countryCode = strtolower($country ? $country : 'auto');
             && ! empty($fcm_credentials['appId']);
     @endphp
     <link rel="icon" type="image/png"
-        href="{{ asset('public/assets/admin/img/6m-logo.png') }}?v=20261015">
+        href="{{ asset('public/assets/admin/img/favicon.png') }}?v=28c">
     <link rel="preload" as="font" type="font/woff2" crossorigin
         href="{{ asset('public/assets/admin/vendor/icon-set/fonts/The-Icon-of9a76.woff2') }}?ww946b">
     <link href="{{asset('public/assets/admin/css/fonts.css')}}" rel="stylesheet">
