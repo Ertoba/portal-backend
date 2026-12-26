@@ -5,10 +5,10 @@
                 <!-- Logo -->
                                 <a class="navbar-brand" href="{{ route('admin.dispatch.dashboard') }}" aria-label="Front">
                        <img class="navbar-brand-logo initial--36 onerror-image onerror-image" data-onerror-image="{{ asset('public/assets/admin/img/160x160/img2.jpg') }}"
-                    src="{{ asset('public/assets/admin/img/mili-mark-20261013.svg') }}"
+                    src="{{ asset('public/assets/admin/img/mili-mark-28c.svg') }}"
                     alt="Logo">
                     <img class="navbar-brand-logo-mini initial--36 onerror-image onerror-image" data-onerror-image="{{ asset('public/assets/admin/img/160x160/img2.jpg') }}"
-                    src="{{ asset('public/assets/admin/img/mili-mark-20261013.svg') }}"
+                    src="{{ asset('public/assets/admin/img/mili-mark-28c.svg') }}"
                     alt="Logo">
                 </a>
                 <!-- End Logo -->
